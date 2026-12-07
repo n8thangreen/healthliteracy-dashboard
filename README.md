@@ -3,6 +3,7 @@
 R dashboard for the UCL Newham Fellowship health literacy project.
 
 This repository contains the code and resources for an interactive R dashboard used to explore and present findings from the UCL Newham Fellowship health literacy study in Newham.
+This has taken inspiration from the University of Southampton's [Health Literacy Tool](https://www.geodata.soton.ac.uk/geodata/themes/GIS_and_spatial_analysis/?story_id=38).
 
 Published on Posit Cloud Connect:
 https://019fcd9f-16a8-15d0-4b1b-27cdca68c3c8.share.connect.posit.cloud/
