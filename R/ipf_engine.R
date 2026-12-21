@@ -103,17 +103,22 @@ build_newham_joint_seed <- function(hl_data_env = NULL, stan_bundle = NULL, smoo
   })
   names(stan_cells) <- names(sb$draws_sfl)
 
-  # Pre-compute exact 3072 x 11 posterior-mean cell HLN union probabilities across posterior draws
+  # Pre-compute exact 3072 x 11 posterior-mean cell HLN probabilities directly from the fitted HLN model
   rho <- sb$empirical_rho
   hln_prob_mean <- matrix(0, nrow = nrow(grid_only), ncol = n_k)
   sc_lit <- stan_cells[["Health Literacy"]]
   sc_num <- stan_cells[["Numeracy"]]
+  sc_hln <- stan_cells[["HLN Combined"]]
   for (k in seq_len(n_k)) {
     P_l <- inv_logit(sweep(sc_lit$eta_fe, 2L, sc_lit$b_imd * score10_grid[k], "+"))
     P_n <- inv_logit(sweep(sc_num$eta_fe, 2L, sc_num$b_imd * score10_grid[k], "+"))
-    P_j <- P_l * P_n + rho * sqrt(P_l * (1 - P_l) * P_n * (1 - P_n))
-    P_j <- pmax(pmax(0, P_l + P_n - 1), pmin(pmin(P_l, P_n), P_j))
-    P_u <- pmax(pmax(P_l, P_n), pmin(1, P_l + P_n - P_j))
+    if (!is.null(sc_hln)) {
+      P_u <- pmax(pmax(P_l, P_n), inv_logit(sweep(sc_hln$eta_fe, 2L, sc_hln$b_imd * score10_grid[k], "+")))
+    } else {
+      P_j <- P_l * P_n + rho * sqrt(P_l * (1 - P_l) * P_n * (1 - P_n))
+      P_j <- pmax(pmax(0, P_l + P_n - 1), pmin(pmin(P_l, P_n), P_j))
+      P_u <- pmax(pmax(P_l, P_n), pmin(1, P_l + P_n - P_j))
+    }
     hln_prob_mean[, k] <- rowMeans(P_u)
   }
 
@@ -243,11 +248,15 @@ predict_profile_ipf <- function(profile = NULL, seed_obj, point_only = FALSE) {
   d_num <- as.numeric(crossprod(w, P_num))
   d_ict <- as.numeric(crossprod(w, P_ict))
 
-  # Cell-level union HLN integrated over raked weights using empirical SfL 2011 rho
-  rho <- seed_obj$empirical_rho
-  P_joint <- P_lit * P_num + rho * sqrt(P_lit * (1 - P_lit) * P_num * (1 - P_num))
-  P_joint <- pmax(pmax(0, P_lit + P_num - 1), pmin(pmin(P_lit, P_num), P_joint))
-  P_hln   <- pmax(pmax(P_lit, P_num), pmin(1, P_lit + P_num - P_joint))
+  # Cell-level HLN directly from the fitted SfL 2011 HLN model (enforcing P(HLN) >= max(P_lit, P_num))
+  if (!is.null(seed_obj$stan_cells[["HLN Combined"]])) {
+    P_hln <- pmax(pmax(P_lit, P_num), eval_domain_draws("HLN Combined"))
+  } else {
+    rho <- seed_obj$empirical_rho
+    P_joint <- P_lit * P_num + rho * sqrt(P_lit * (1 - P_lit) * P_num * (1 - P_num))
+    P_joint <- pmax(pmax(0, P_lit + P_num - 1), pmin(pmin(P_lit, P_num), P_joint))
+    P_hln   <- pmax(pmax(P_lit, P_num), pmin(1, P_lit + P_num - P_joint))
+  }
   d_hln   <- as.numeric(crossprod(w, P_hln))
 
   q95 <- function(v) round(unname(quantile(v, c(0.025, 0.975))) * 100, 1)

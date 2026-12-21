@@ -244,7 +244,11 @@ predict_profile_11 <- function(profile = NULL, stan_bundle = NULL) {
   p_lit <- eval_draws("Health Literacy")
   p_num <- eval_draws("Numeracy")
   p_ict <- eval_draws("ICT Literacy")
-  p_hln <- compute_hln_union(p_lit, p_num, rho = sb$empirical_rho)
+  p_hln <- if ("HLN Combined" %in% names(sb$draws_sfl)) {
+    pmax(pmax(p_lit, p_num), eval_draws("HLN Combined"))
+  } else {
+    compute_hln_union(p_lit, p_num, rho = sb$empirical_rho)
+  }
 
   q95 <- function(v) round(unname(quantile(v, c(0.025, 0.975))) * 100, 1)
 

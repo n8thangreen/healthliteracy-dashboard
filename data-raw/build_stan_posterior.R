@@ -74,6 +74,11 @@ dat <- raw |>
     w_ict         = as.numeric(unclass(rimweightICT2003)),
     w_litnum      = as.numeric(unclass(rimweightLITNUM2003))
   ) |>
+  mutate(
+    hln_low = ifelse(!is.na(lit_low) & !is.na(num_low),
+                     as.integer(lit_low == 1L | num_low == 1L),
+                     NA_integer_)
+  ) |>
   filter(!is.na(age), !is.na(ethnicity), !is.na(imd_score10))
 
 # 2. Fit rim-weighted logistic models and sample 250 Laplace-Bayesian posterior draws per outcome
@@ -93,14 +98,16 @@ fit_and_draw <- function(df, y_col, w_col, n_draws = 250L, seed = 2026L) {
   list(draws = draws, coef = beta, se = sqrt(diag(Sigma)), n = nrow(sub))
 }
 
-res_lit <- fit_and_draw(dat, "lit_low", "w_lit", n_draws = 250L, seed = 20261L)
-res_num <- fit_and_draw(dat, "num_low", "w_num", n_draws = 250L, seed = 20262L)
-res_ict <- fit_and_draw(dat, "ict_low", "w_ict", n_draws = 250L, seed = 20263L)
+res_lit <- fit_and_draw(dat, "lit_low", "w_lit",    n_draws = 250L, seed = 20261L)
+res_num <- fit_and_draw(dat, "num_low", "w_num",    n_draws = 250L, seed = 20262L)
+res_ict <- fit_and_draw(dat, "ict_low", "w_ict",    n_draws = 250L, seed = 20263L)
+res_hln <- fit_and_draw(dat, "hln_low", "w_litnum", n_draws = 250L, seed = 20264L)
 
 draws_sfl <- list(
   "Health Literacy" = res_lit$draws,
   "Numeracy"        = res_num$draws,
-  "ICT Literacy"    = res_ict$draws
+  "ICT Literacy"    = res_ict$draws,
+  "HLN Combined"    = res_hln$draws
 )
 
 # 3. Empirical SfL 2011 rim-weighted prevalence & Literacy-Numeracy correlation rho
@@ -137,7 +144,7 @@ stan_bundle <- list(
   decile_to_imd_score = decile_to_imd_score,
   empirical_rho       = round(emp_rho, 4),
   n_draws             = 250L,
-  n_obs               = list(lit = res_lit$n, num = res_num$n, ict = res_ict$n),
+  n_obs               = list(lit = res_lit$n, num = res_num$n, ict = res_ict$n, hln = res_hln$n),
   sfl_empirical       = list(
     health_literacy = sfl_lit_pct,
     numeracy        = sfl_num_pct,

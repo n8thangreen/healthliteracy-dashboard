@@ -3202,10 +3202,10 @@
       "checksum": "84a3962ab2484a6721583cc1b23fc116"
     },
     "data-raw/build_england_census_2021.R": {
-      "checksum": "81047cba2a221c74f53b87b73a89bf6a"
+      "checksum": "c1e0dc61b9cbc3527377742234290e09"
     },
     "data-raw/build_stan_posterior.R": {
-      "checksum": "c5bfc81c915edd0fb1040944bad8b360"
+      "checksum": "f2052909f8e389f3391ae2716159782b"
     },
     "data/healthliteracy_data.rda": {
       "checksum": "24423f28977b0ce984bd1ddc0f4f77b3"
@@ -3226,7 +3226,7 @@
       "checksum": "38a988d6b5adaa06f5d7df27444ea7ce"
     },
     "inst/england_la_covariates_2021.rds": {
-      "checksum": "6a4870e3f7df5d8428c7330e08d6b4cc"
+      "checksum": "8c9d82fad4d5dc421392b2fe29a23d8d"
     },
     "inst/england_lad.geojson": {
       "checksum": "41cfc2c026ee3376eaa474a4bef9af0b"
@@ -3235,7 +3235,7 @@
       "checksum": "ab1f0936a1e21239f3c9b21b209cb9d3"
     },
     "inst/stan_posterior_draws.rds": {
-      "checksum": "9cee6f966b848f4e1928610e355fe9f7"
+      "checksum": "d5f735188432ef8df47e8d4fbcfb08a3"
     },
     "main_files/figure-html/unnamed-chunk-6-1.png": {
       "checksum": "d56f51a09eefdffde8e4ab83094744a9"
@@ -3361,7 +3361,7 @@
       "checksum": "7458023212d6a0cad8b1ca5574b8093b"
     },
     "R/ipf_engine.R": {
-      "checksum": "6f67f4776ba899a0ecdf9f2ebdc5331b"
+      "checksum": "7eda551f020b14a22dd1d183720ecd30"
     },
     "R/mod_custom_profile.R": {
       "checksum": "63a443d0fa3cb41a39482b7dcdbe1bbf"
@@ -3382,13 +3382,13 @@
       "checksum": "d606b717f5d915e90693d7e182ccb68d"
     },
     "R/mrp_engine.R": {
-      "checksum": "96970cf70b640ddb4753d513698a73a8"
+      "checksum": "c62d22636c3fdb54950a02c46090b33e"
     },
     "R/theme.R": {
       "checksum": "fdee61e359c15d48f222a0b2acab6d77"
     },
     "tests/testthat/test-england_data.R": {
-      "checksum": "b61425d3fab9b95d7d76fb8f1ede00bd"
+      "checksum": "2aa35ee9e03ec244a5aa943bf4ac3dec"
     },
     "tests/testthat/test-ipf_engine.R": {
       "checksum": "f9c3dfef7b5c4404a28a8b8d85f8c14c"

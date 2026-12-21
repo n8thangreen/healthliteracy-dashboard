@@ -201,7 +201,14 @@ cov_2021 <- df_sex |>
   left_join(df_job,  by = "la_code") |>
   left_join(df_home, by = "la_code") |>
   left_join(df_imd,  by = "la_code") |>
-  left_join(df_inc,  by = "la_code")
+  left_join(df_inc,  by = "la_code") |>
+  mutate(
+    # Align with SfL 2011 GROSS_ANNUAL_INCOME_OLDBANDS (asked of employed/self-employed;
+    # non-working adults are coded "other" in SfL 2011)
+    inc_other = round(pmax(0, 100 - pct_working), 2),
+    inc_low   = round(pmin(pct_working, pmax(2, pmin(35, inc_dep_rate * 100))), 2),
+    inc_high  = round(pmax(0, 100 - inc_other - inc_low), 2)
+  )
 
 stopifnot(nrow(cov_2021) == 309L)
 stopifnot(sum(is.na(cov_2021$dep_decile)) == 0L)
