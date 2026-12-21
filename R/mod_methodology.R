@@ -51,8 +51,8 @@ mod_methodology_ui <- function(id) {
           tags$ul(
             class = "mb-0",
             tags$li(
-              strong("Fitted Stan Bayesian Posterior Draws ("), tags$code("inst/stan_posterior_draws.rds"), strong("): "),
-              "250 post-warmup MCMC draws per outcome extracted directly from the fitted ", tags$code("rstanarm"), " models (", tags$code("fit_fe_only.RData"), " & ", tags$code("fit.RData"), ") in ", tags$code("n8thangreen/healthliteracy"), ", alongside the empirical Skills for Life 2011 Literacy–Numeracy correlation (", tags$code("rho = 0.4406"), ", ", tags$code("n = 4,652"), ")."
+              strong("Fitted SfL 2011 Posterior Draws ("), tags$code("inst/stan_posterior_draws.rds"), strong("): "),
+              "250 posterior draws per outcome fitted directly to the rim-weighted ONS Skills for Life 2011 microdata (", tags$code("n = 5,818"), " Literacy L2; ", tags$code("n = 5,816"), " Numeracy L1; ", tags$code("n = 2,274"), " ICT EL3) from ", tags$code("n8thangreen/healthliteracy"), ", aligning ", tags$code("IMDSCOREB4"), " 10-point IMD score bands with official MHCLG IoD 2019 Local Authority IMD scores and using the empirical SfL Literacy–Numeracy correlation (", tags$code("rho = 0.4398"), ")."
             ),
             tags$li(
               strong("UCL / Newham Council Study Data ("), tags$code("data/healthliteracy_data.rda"), strong("): "),

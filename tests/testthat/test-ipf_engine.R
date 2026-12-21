@@ -17,8 +17,8 @@ test_that("build_newham_joint_seed builds a normalized 3,072-cell seed with Stan
   expect_equal(sum(seed$seed_w), 1, tolerance = 1e-8)
   expect_true(all(seed$seed_w > 0))
   expect_match(seed$source, "Newham Residents Survey")
-  expect_equal(dim(seed$stan_cells[["Health Literacy"]]$cell_prob_mean), c(3072L, 10L))
-  expect_equal(dim(seed$hln_prob_mean), c(3072L, 10L))
+  expect_equal(dim(seed$stan_cells[["Health Literacy"]]$cell_prob_mean), c(3072L, 11L))
+  expect_equal(dim(seed$hln_prob_mean), c(3072L, 11L))
 })
 
 test_that("ipf_rake_weights converges accurately to target marginals", {

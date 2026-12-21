@@ -136,7 +136,8 @@ build_england_la_table <- function(g,
         other = joined$inc_other[i]
       ),
       pct_own_home = joined$pct_own_home[i],
-      dep_decile   = joined$dep_decile[i]
+      dep_decile   = joined$dep_decile[i],
+      imd_score    = joined$imd_score[i]
     )
 
     pred <- predict_profile_11(prof, stan_bundle = stan_bundle)
@@ -245,7 +246,8 @@ extract_la_profile <- function(la_row) {
       other = la_row$inc_other[1]
     ),
     pct_own_home = la_row$pct_own_home[1],
-    dep_decile   = la_row$deprivation_decile[1]
+    dep_decile   = la_row$deprivation_decile[1],
+    imd_score    = la_row$imd_score[1]
   )
 }
 

@@ -58,7 +58,7 @@ test_that("mod_custom_profile_server computes 11-covariate Stan MRP predictions 
         dep_decile       = nh$dep_decile
       )
       res_ipf <- session$returned$prediction()
-      expect_true(res_ipf$health_literacy > 50 && res_ipf$health_literacy < 75)
+      expect_true(res_ipf$health_literacy >= 45 && res_ipf$health_literacy <= 60)
       expect_match(output$seed_footer, "Cell-level IPF")
       expect_match(output$kpi_hln, "%$")
       expect_match(output$kpi_hl,  "%$")

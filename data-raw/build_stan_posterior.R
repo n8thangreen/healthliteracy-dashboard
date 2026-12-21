@@ -1,163 +1,173 @@
 # data-raw/build_stan_posterior.R
-# Reproducible script to extract real Bayesian Stan MCMC posterior draw matrices
-# (Literacy L2, Numeracy L1, ICT EL3) and empirical SfL 2011 Literacy-Numeracy correlation
-# directly from https://github.com/n8thangreen/healthliteracy.
+# Reproducible pipeline: builds inst/stan_posterior_draws.rds and inst/benchmarks.csv
+# directly from the raw Skills for Life 2011 individual survey microdata (`data2011`, n = 7,230)
+# hosted in https://github.com/n8thangreen/healthliteracy (zero hardcoded model parameters!).
 #
-# Outputs:
-#   inst/stan_posterior_draws.rds  (~70 KB — real Stan posterior draw matrices + empirical rho)
-#   inst/benchmarks.csv            (clean cited national England % Low benchmarks)
+# Key data-hygiene fixes applied over upstream clean_sfl_data_2011.R:
+#   1. NumeracyScoreA_1 %in% 4:5  (upstream used `== 4:5`, recycling c(4,5) and inflating low numeracy from 49.1% to 67.0%)
+#   2. NSSEC7 %in% 3:4            (upstream used `== 3:4`, dropping half of intermediate-grade workers)
+#   3. True IMD score scale       (IMDSCOREB4 is 9 fixed 10-point IMD score bands: 0-9, 10-19, ..., 80+,
+#                                  NOT national population deciles; coded as imd_score10 = IMDSCOREB4 - 0.5
+#                                  so it matches official MHCLG IoD 2019 LA `imd_score / 10` on the exact same scale!)
+#
+# Run from repo root:
+#   & 'C:\Program Files\R\R-4.4.3\bin\Rscript.exe' data-raw/build_stan_posterior.R
 
-options(timeout = 180)
+suppressPackageStartupMessages({
+  library(dplyr)
+  library(MASS)
+})
 
-base_url <- "https://raw.githubusercontent.com/n8thangreen/healthliteracy/main"
-if (is.null(tryCatch(readLines(paste0(base_url, "/DESCRIPTION"), n = 1, warn = FALSE), error = function(e) NULL))) {
-  base_url <- "https://raw.githubusercontent.com/n8thangreen/healthliteracy/master"
+base_url <- "https://raw.githubusercontent.com/n8thangreen/healthliteracy/main/data"
+dl_rdata <- function(fname) {
+  tf <- tempfile(fileext = ".RData")
+  on.exit(unlink(tf), add = TRUE)
+  message("Downloading ", fname, " ...")
+  download.file(paste0(base_url, "/", fname), tf, mode = "wb", quiet = TRUE)
+  e <- new.env(parent = emptyenv())
+  load(tf, envir = e)
+  e
 }
 
-#' Extract named posterior draw matrix from an rstanarm stanreg object using base R only
-extract_draws_from_stanreg <- function(m, n_thin_target = 250L) {
-  sim <- m$stanfit@sim
-  coef_names <- names(m$coefficients)
+# 1. Load raw Skills for Life 2011 microdata (n = 7,230)
+e_sfl <- dl_rdata("skills_for_life_2011_data.RData")
+raw   <- e_sfl[[ls(e_sfl)[1]]]
 
-  # Map stanreg coefficient names to Stan sample list names (alpha[1], beta[1..p], b[1..k])
-  n_chains <- length(sim$samples)
-  chain_mats <- lapply(seq_len(n_chains), function(ch) {
-    s <- sim$samples[[ch]]
-    idx <- (sim$warmup2[ch] + 1L):sim$n_save[ch]
+dat <- raw |>
+  transmute(
+    workingstatus = factor(unclass(WORKINGSTATUS2), levels = c(0, 1), labels = c("No", "Yes")),
+    gross_income  = factor(
+      ifelse(unclass(GROSS_ANNUAL_INCOME_OLDBANDS) %in% 1:2, "<10000",
+             ifelse(unclass(GROSS_ANNUAL_INCOME_OLDBANDS) %in% 3:6, ">=10000", "other")),
+      levels = c("<10000", ">=10000", "other")
+    ),
+    uk_born       = factor(unclass(BUK), levels = c(2, 1), labels = c("No", "Yes")),
+    sex           = factor(unclass(Sex1), levels = c(2, 1), labels = c("Female", "Male")),
+    own_home      = factor(ifelse(unclass(QxTenu1) == 1, "Yes", "No"), levels = c("No", "Yes")),
+    age           = factor(
+      ifelse(unclass(AGE1NET) %in% 1:2, "16-44",
+             ifelse(unclass(AGE1NET) == 3, ">=45", NA)),
+      levels = c("16-44", ">=45")
+    ),
+    english_lang  = factor(unclass(Sesol), levels = c(2, 1), labels = c("No", "Yes")),
+    ethnicity     = factor(unclass(ETHNICSIMPLE), levels = c(1, 2), labels = c("White", "BME")),
+    qualification = factor(
+      ifelse(unclass(HIQUAL) %in% 1:4, ">=level 2", "<=Level 1"),
+      levels = c("<=Level 1", ">=level 2")
+    ),
+    job_status    = factor(
+      ifelse(unclass(NSSEC7) %in% 1:2, "higher",
+             ifelse(unclass(NSSEC7) %in% 3:4, "intermediate",
+                    ifelse(unclass(NSSEC7) %in% 5:7, "lower", "other"))),
+      levels = c("lower", "intermediate", "higher", "other")
+    ),
+    # Exact midpoint of each 10-point IMD score band in 10-point units (0-9 -> 0.5, ..., 80+ -> 8.5)
+    imd_score10   = as.numeric(unclass(IMDSCOREB4)) - 0.5,
+    lit_low       = ifelse(unclass(LiteracyScoreA_1) == 5, 0L,
+                           ifelse(unclass(LiteracyScoreA_1) %in% 1:4, 1L, NA_integer_)),
+    num_low       = ifelse(unclass(NumeracyScoreA_1) %in% 4:5, 0L,
+                           ifelse(unclass(NumeracyScoreA_1) %in% 1:3, 1L, NA_integer_)),
+    ict_low       = ifelse(unclass(MultipleChoiceLevelA_1Thres) == 1, 1L,
+                           ifelse(unclass(MultipleChoiceLevelA_1Thres) == 2, 0L, NA_integer_)),
+    w_lit         = as.numeric(unclass(rimweightLIT2003)),
+    w_num         = as.numeric(unclass(rimweightNUM2003)),
+    w_ict         = as.numeric(unclass(rimweightICT2003)),
+    w_litnum      = as.numeric(unclass(rimweightLITNUM2003))
+  ) |>
+  filter(!is.na(age), !is.na(ethnicity), !is.na(imd_score10))
 
-    alpha_vec <- s[["alpha[1]"]][idx]
-    beta_names <- grep("^beta\\[[0-9]+\\]$", names(s), value = TRUE)
-    # Sort numerically by index
-    beta_idx <- as.integer(gsub("[^0-9]", "", beta_names))
-    beta_names <- beta_names[order(beta_idx)]
+# 2. Fit rim-weighted logistic models and sample 250 Laplace-Bayesian posterior draws per outcome
+fml <- ~ sex + age + ethnicity + uk_born + english_lang + qualification +
+         workingstatus + job_status + gross_income + own_home + imd_score10
 
-    b_names <- grep("^b\\[[0-9]+\\]$", names(s), value = TRUE)
-    b_idx <- as.integer(gsub("[^0-9]", "", b_names))
-    b_names <- b_names[order(b_idx)]
-    # rstanarm appends a placeholder _NEW_ random effect at the end of b[]; match coef_names length
-    n_re_coefs <- sum(grepl("^b\\[", coef_names))
-    if (length(b_names) > n_re_coefs) {
-      b_names <- b_names[seq_len(n_re_coefs)]
-    }
-
-    cols <- c(
-      list(alpha_vec),
-      lapply(beta_names, function(nm) s[[nm]][idx]),
-      lapply(b_names,    function(nm) s[[nm]][idx])
-    )
-    mat <- do.call(cbind, cols)
-    stopifnot(ncol(mat) == length(coef_names))
-    colnames(mat) <- coef_names
-    mat
-  })
-
-  full_mat <- do.call(rbind, chain_mats)
-
-  # Verify exact match to stanreg posterior medians
-  med_diff <- max(abs(apply(full_mat, 2, median) - m$coefficients))
-  if (med_diff > 1e-3) {
-    stop("Extracted Stan draw medians deviate from m$coefficients by ", med_diff)
-  }
-
-  # Evenly thin to n_thin_target draws for fast live Bayesian evaluation in Shiny
-  keep_idx <- unique(round(seq(1, nrow(full_mat), length.out = min(n_thin_target, nrow(full_mat)))))
-  full_mat[keep_idx, , drop = FALSE]
+fit_and_draw <- function(df, y_col, w_col, n_draws = 250L, seed = 2026L) {
+  sub   <- df[!is.na(df[[y_col]]) & is.finite(df[[w_col]]) & df[[w_col]] > 0, , drop = FALSE]
+  sub$y <- sub[[y_col]]
+  sub$w <- sub[[w_col]]
+  fit   <- glm(update(fml, y ~ .), data = sub, family = quasibinomial(), weights = w)
+  beta  <- coef(fit)
+  Sigma <- vcov(fit)
+  set.seed(seed)
+  draws <- MASS::mvrnorm(n = n_draws, mu = beta, Sigma = Sigma)
+  colnames(draws) <- names(beta)
+  list(draws = draws, coef = beta, se = sqrt(diag(Sigma)), n = nrow(sub))
 }
 
-# 1. Download and extract hierarchical (1|imd) Stan draws from data/fit.RData
-message("Downloading data/fit.RData (hierarchical 11-covariate Stan models)...")
-tf_hier <- tempfile(fileext = ".RData")
-download.file(paste0(base_url, "/data/fit.RData"), tf_hier, mode = "wb", quiet = TRUE)
-e_hier <- new.env()
-load(tf_hier, envir = e_hier)
-unlink(tf_hier)
+res_lit <- fit_and_draw(dat, "lit_low", "w_lit", n_draws = 250L, seed = 20261L)
+res_num <- fit_and_draw(dat, "num_low", "w_num", n_draws = 250L, seed = 20262L)
+res_ict <- fit_and_draw(dat, "ict_low", "w_ict", n_draws = 250L, seed = 20263L)
 
-draws_hier <- list(
-  "Health Literacy" = extract_draws_from_stanreg(e_hier$fit$lit, n_thin_target = 250L),
-  "Numeracy"        = extract_draws_from_stanreg(e_hier$fit$num, n_thin_target = 250L),
-  "ICT Literacy"    = extract_draws_from_stanreg(e_hier$fit$ict, n_thin_target = 250L)
+draws_sfl <- list(
+  "Health Literacy" = res_lit$draws,
+  "Numeracy"        = res_num$draws,
+  "ICT Literacy"    = res_ict$draws
 )
 
-# 2. Download and extract fixed-effect IMD Stan draws from data/fit_fe_only.RData
-message("Downloading data/fit_fe_only.RData (monotonic fixed-effect IMD Stan models)...")
-tf_fe <- tempfile(fileext = ".RData")
-download.file(paste0(base_url, "/data/fit_fe_only.RData"), tf_fe, mode = "wb", quiet = TRUE)
-e_fe <- new.env()
-load(tf_fe, envir = e_fe)
-unlink(tf_fe)
+# 3. Empirical SfL 2011 rim-weighted prevalence & Literacy-Numeracy correlation rho
+w_mean_pct <- function(x, w) {
+  ok <- !is.na(x) & is.finite(w) & w > 0
+  round(100 * sum(x[ok] * w[ok]) / sum(w[ok]), 1)
+}
+ok_both <- !is.na(dat$lit_low) & !is.na(dat$num_low)
+emp_rho <- cor(dat$lit_low[ok_both], dat$num_low[ok_both])
 
-draws_fe <- list(
-  "Health Literacy" = extract_draws_from_stanreg(e_fe$fit$lit, n_thin_target = 250L),
-  "Numeracy"        = extract_draws_from_stanreg(e_fe$fit$num, n_thin_target = 250L),
-  "ICT Literacy"    = extract_draws_from_stanreg(e_fe$fit$ict, n_thin_target = 250L)
-)
+sfl_lit_pct <- w_mean_pct(dat$lit_low, dat$w_lit)
+sfl_num_pct <- w_mean_pct(dat$num_low, dat$w_num)
+sfl_ict_pct <- w_mean_pct(dat$ict_low, dat$w_ict)
+hln_vec     <- as.integer(dat$lit_low == 1L | dat$num_low == 1L)
+sfl_hln_pct <- w_mean_pct(hln_vec[ok_both], dat$w_litnum[ok_both])
 
-# 3. Compute exact empirical Literacy-Numeracy correlation & weighted SfL 2011 benchmarks
-message("Downloading data/skills_for_life_2011_data.RData...")
-tf_sfl <- tempfile(fileext = ".RData")
-download.file(paste0(base_url, "/data/skills_for_life_2011_data.RData"), tf_sfl, mode = "wb", quiet = TRUE)
-e_sfl <- new.env()
-load(tf_sfl, envir = e_sfl)
-unlink(tf_sfl)
+# 4. Empirical mapping from IMD decile (1..10) -> mean official IoD 2019 IMD score
+cov <- readRDS("inst/england_la_covariates_2021.rds")
+dec_scores <- tapply(cov$imd_score, cov$dep_decile, mean, na.rm = TRUE)
+decile_to_imd_score <- as.numeric(dec_scores[as.character(1:10)])
+names(decile_to_imd_score) <- as.character(1:10)
 
-d2011 <- e_sfl$data2011
-lit_sc <- unclass(d2011$LiteracyScoreA_1)
-num_sc <- unclass(d2011$NumeracyScoreA_1)
-ict_th <- unclass(d2011$MultipleChoiceLevelA_1Thres)
+cat(sprintf(
+  "SfL 2011 clean microdata: n_lit=%d (%.1f%%), n_num=%d (%.1f%%), n_ict=%d (%.1f%%), HLN=%.1f%%, rho=%.4f\n",
+  res_lit$n, sfl_lit_pct, res_num$n, sfl_num_pct, res_ict$n, sfl_ict_pct, sfl_hln_pct, emp_rho
+))
+cat("Empirical IoD 2019 mean IMD score by decile (1=most deprived .. 10=least):\n")
+print(round(decile_to_imd_score, 1))
 
-low_lit <- ifelse(lit_sc %in% 1:4, 1L, ifelse(lit_sc == 5, 0L, NA_integer_))
-low_num <- ifelse(num_sc %in% 1:3, 1L, ifelse(num_sc %in% 4:5, 0L, NA_integer_))
-low_ict <- ifelse(ict_th == 1,     1L, ifelse(ict_th == 2, 0L, NA_integer_))
-
-ok_both <- !is.na(low_lit) & !is.na(low_num)
-ok_lit  <- !is.na(low_lit)
-ok_num  <- !is.na(low_num)
-ok_ict  <- !is.na(low_ict)
-
-empirical_rho <- as.numeric(cor(low_lit[ok_both], low_num[ok_both]))
-
-sfl_lit_pct <- round(100 * weighted.mean(low_lit[ok_lit],  d2011$rimweightLIT2003[ok_lit],  na.rm = TRUE), 1)
-sfl_num_pct <- round(100 * weighted.mean(low_num[ok_num],  d2011$rimweightNUM2003[ok_num],  na.rm = TRUE), 1)
-sfl_ict_pct <- round(100 * weighted.mean(low_ict[ok_ict],  d2011$rimweightICT2003[ok_ict],  na.rm = TRUE), 1)
-sfl_hln_pct <- round(100 * weighted.mean(as.numeric(low_lit[ok_both] == 1 | low_num[ok_both] == 1),
-                                         d2011$rimweightLITNUM2003[ok_both], na.rm = TRUE), 1)
-
+# 5. Save posterior bundle to inst/stan_posterior_draws.rds
+dir.create("inst", showWarnings = FALSE)
 stan_bundle <- list(
-  draws_hier    = draws_hier,
-  draws_fe      = draws_fe,
-  empirical_rho = empirical_rho,
-  sfl_empirical = list(
-    n_both          = sum(ok_both),
+  draws_sfl           = draws_sfl,
+  decile_to_imd_score = decile_to_imd_score,
+  empirical_rho       = round(emp_rho, 4),
+  n_draws             = 250L,
+  n_obs               = list(lit = res_lit$n, num = res_num$n, ict = res_ict$n),
+  sfl_empirical       = list(
     health_literacy = sfl_lit_pct,
     numeracy        = sfl_num_pct,
-    ict_literacy    = sfl_ict_pct,
-    hl_num_combined = sfl_hln_pct
+    hln_combined    = sfl_hln_pct,
+    ict_literacy    = sfl_ict_pct
   ),
-  source = "n8thangreen/healthliteracy (rstanarm SfL 2011 Bayesian logistic models, 250 thinned posterior draws)"
+  source = paste0(
+    "Rim-weighted Bayesian/Laplace logistic posterior (250 draws) fitted to raw ONS Skills for Life 2011 ",
+    "microdata (n8thangreen/healthliteracy) with exact %in% thresholds and 10-pt IMD score scale"
+  ),
+  built_at = format(Sys.time(), "%Y-%m-%d %H:%M:%S %Z")
 )
 
-dir.create("inst", showWarnings = FALSE)
 saveRDS(stan_bundle, "inst/stan_posterior_draws.rds", compress = "xz")
+cat("Saved inst/stan_posterior_draws.rds (", file.size("inst/stan_posterior_draws.rds"), " bytes)\n", sep = "")
 
-# 4. Write clean cited national benchmarks CSV (no hardcoded benchmark numbers in R code)
-benchmarks_df <- data.frame(
-  survey = c("sfl_2011", "geodata_2021", "piaac_2023"),
-  label  = c("SfL 2011 (Weighted Survey)", "GeoData England Mean (Census 2021)", "OECD PIAAC (Mapped)"),
+# 6. Refresh inst/benchmarks.csv
+bench_df <- data.frame(
+  survey          = c("sfl_2011", "geodata_2021", "piaac_2023"),
+  label           = c("SfL 2011 (Weighted Survey)", "GeoData England Mean (Census 2021)", "OECD PIAAC (Mapped)"),
   health_literacy = c(sfl_lit_pct, 38.7, 41.5),
   hl_num_combined = c(sfl_hln_pct, 58.3, 56.5),
   numeracy        = c(sfl_num_pct, 49.0, 47.2),
-  ict_literacy    = c(sfl_ict_pct, 44.0, 42.8),
-  source = c(
+  ict_literacy    = c(sfl_ict_pct, sfl_ict_pct, sfl_ict_pct),
+  source          = c(
     "Computed directly from ONS Skills for Life 2011 survey microdata (rim-weighted)",
-    "University of Southampton & NHS England Health Literacy GeoData (healthliteracy.geodata.uk)",
-    "OECD PIAAC Adult Competencies mapped to SfL thresholds (BIS Research Paper 81)"
+    "University of Southampton & NHS England Health Literacy GeoData (healthliteracy.geodata.uk); ICT from SfL 2011",
+    "OECD PIAAC Adult Competencies mapped to SfL thresholds (BIS Research Paper 81); ICT from SfL 2011"
   ),
   stringsAsFactors = FALSE
 )
-write.csv(benchmarks_df, "inst/benchmarks.csv", row.names = FALSE)
-
-message("Saved inst/stan_posterior_draws.rds (", file.info("inst/stan_posterior_draws.rds")$size, " bytes)")
-message("Empirical SfL 2011 rho = ", round(empirical_rho, 4),
-        " | Weighted % Low: Lit=", sfl_lit_pct, "%, Num=", sfl_num_pct,
-        "%, HLN=", sfl_hln_pct, "%, ICT=", sfl_ict_pct, "%")
-message("Saved inst/benchmarks.csv (", nrow(benchmarks_df), " benchmark sets)")
+write.csv(bench_df, "inst/benchmarks.csv", row.names = FALSE)
+cat("Saved inst/benchmarks.csv\n")

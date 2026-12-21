@@ -23,7 +23,7 @@ IPF_VAR_LEVELS <- list(
   own_home      = c("No", "Yes")
 )
 
-#' Build the 3,072-cell 10-way design matrix matching Stan draws_hier fixed-effect columns
+#' Build the 3,072-cell 10-way design matrix matching SfL 2011 posterior fixed-effect columns
 build_grid_design_matrix <- function(grid_df, stan_colnames) {
   n <- nrow(grid_df)
   X <- matrix(0, nrow = n, ncol = length(stan_colnames))
@@ -37,11 +37,9 @@ build_grid_design_matrix <- function(grid_df, stan_colnames) {
   X[, "english_langYes"]        <- as.numeric(grid_df$english_lang == "Yes")
   X[, "qualification>=level 2"] <- as.numeric(grid_df$qualification == ">=level 2")
   X[, "workingstatusYes"]       <- as.numeric(grid_df$workingstatus == "Yes")
-  # In SfL Stan models, job_status has 3 levels (lower = ref, intermediate, higher);
-  # Census 'other' (students/inactive) sits neutrally at the average of the 3 modelled grades
-  is_other_job <- grid_df$job_status == "other"
-  X[, "job_statusintermediate"] <- as.numeric(grid_df$job_status == "intermediate") + ifelse(is_other_job, 1 / 3, 0)
-  X[, "job_statushigher"]       <- as.numeric(grid_df$job_status == "higher")       + ifelse(is_other_job, 1 / 3, 0)
+  X[, "job_statusintermediate"] <- as.numeric(grid_df$job_status == "intermediate")
+  X[, "job_statushigher"]       <- as.numeric(grid_df$job_status == "higher")
+  X[, "job_statusother"]        <- as.numeric(grid_df$job_status == "other")
   X[, "gross_income>=10000"]    <- as.numeric(grid_df$gross_income == ">=10000")
   X[, "gross_incomeother"]      <- as.numeric(grid_df$gross_income == "other")
   X[, "own_homeYes"]            <- as.numeric(grid_df$own_home == "Yes")
@@ -81,19 +79,20 @@ build_newham_joint_seed <- function(hl_data_env = NULL, stan_bundle = NULL, smoo
 
   grid_only <- agg[, IPF_NON_IMD_VARS, drop = FALSE]
 
-  # Pre-compute 3072 x S non-IMD linear predictor matrix + length-S IMD slope vector
-  # PLUS exact 3072 x 10 posterior-mean cell probability matrices (one column per IMD decile 1..10)
-  decile_q <- 1 + (1:10 - 1) * (4 / 9)
+  # Pre-compute 3072 x S non-IMD linear predictor matrix + length-S imd_score10 slope vector
+  # PLUS exact 3072 x 11 posterior-mean cell probability grid spanning IMD scores 5..45 (in 10-pt units: 0.5..4.5)
+  score10_grid <- seq(0.5, 4.5, by = 0.4) # 11 knots spanning all English LAs (IMD score 5..45)
+  n_k <- length(score10_grid)
 
-  stan_cells <- lapply(names(sb$draws_fe), function(metric) {
-    D <- sb$draws_fe[[metric]]
+  stan_cells <- lapply(names(sb$draws_sfl), function(metric) {
+    D <- sb$draws_sfl[[metric]]
     X <- build_grid_design_matrix(grid_only, colnames(D))
-    fe_cols <- setdiff(colnames(D), "imd")
+    fe_cols <- setdiff(colnames(D), "imd_score10")
     eta_fe  <- X[, fe_cols, drop = FALSE] %*% t(D[, fe_cols, drop = FALSE]) # 3072 x S
-    b_imd   <- as.numeric(D[, "imd"])                                        # length S
-    cell_prob_mean <- matrix(0, nrow = nrow(grid_only), ncol = 10L)
-    for (d in 1:10) {
-      cell_prob_mean[, d] <- rowMeans(inv_logit(sweep(eta_fe, 2L, b_imd * decile_q[d], "+")))
+    b_imd   <- as.numeric(D[, "imd_score10"])                                # length S
+    cell_prob_mean <- matrix(0, nrow = nrow(grid_only), ncol = n_k)
+    for (k in seq_len(n_k)) {
+      cell_prob_mean[, k] <- rowMeans(inv_logit(sweep(eta_fe, 2L, b_imd * score10_grid[k], "+")))
     }
     list(
       eta_fe         = eta_fe,
@@ -102,30 +101,32 @@ build_newham_joint_seed <- function(hl_data_env = NULL, stan_bundle = NULL, smoo
       draws          = D
     )
   })
-  names(stan_cells) <- names(sb$draws_fe)
+  names(stan_cells) <- names(sb$draws_sfl)
 
-  # Pre-compute exact 3072 x 10 posterior-mean cell HLN union probabilities across Stan draws
+  # Pre-compute exact 3072 x 11 posterior-mean cell HLN union probabilities across posterior draws
   rho <- sb$empirical_rho
-  hln_prob_mean <- matrix(0, nrow = nrow(grid_only), ncol = 10L)
+  hln_prob_mean <- matrix(0, nrow = nrow(grid_only), ncol = n_k)
   sc_lit <- stan_cells[["Health Literacy"]]
   sc_num <- stan_cells[["Numeracy"]]
-  for (d in 1:10) {
-    P_l <- inv_logit(sweep(sc_lit$eta_fe, 2L, sc_lit$b_imd * decile_q[d], "+"))
-    P_n <- inv_logit(sweep(sc_num$eta_fe, 2L, sc_num$b_imd * decile_q[d], "+"))
+  for (k in seq_len(n_k)) {
+    P_l <- inv_logit(sweep(sc_lit$eta_fe, 2L, sc_lit$b_imd * score10_grid[k], "+"))
+    P_n <- inv_logit(sweep(sc_num$eta_fe, 2L, sc_num$b_imd * score10_grid[k], "+"))
     P_j <- P_l * P_n + rho * sqrt(P_l * (1 - P_l) * P_n * (1 - P_n))
     P_j <- pmax(pmax(0, P_l + P_n - 1), pmin(pmin(P_l, P_n), P_j))
     P_u <- pmax(pmax(P_l, P_n), pmin(1, P_l + P_n - P_j))
-    hln_prob_mean[, d] <- rowMeans(P_u)
+    hln_prob_mean[, k] <- rowMeans(P_u)
   }
 
   list(
-    grid          = grid_only,
-    seed_w        = seed_w,
-    idx_list      = idx_list,
-    stan_cells    = stan_cells,
-    hln_prob_mean = hln_prob_mean,
-    empirical_rho = rho,
-    source        = source_label
+    grid                = grid_only,
+    seed_w              = seed_w,
+    idx_list            = idx_list,
+    stan_cells          = stan_cells,
+    hln_prob_mean       = hln_prob_mean,
+    score10_grid        = score10_grid,
+    decile_to_imd_score = sb$decile_to_imd_score,
+    empirical_rho       = rho,
+    source              = source_label
   )
 }
 
@@ -191,33 +192,45 @@ predict_profile_ipf <- function(profile = NULL, seed_obj, point_only = FALSE) {
   targets <- profile_to_ipf_targets(sp)
   raked   <- ipf_rake_weights(seed_obj$seed_w, seed_obj$idx_list, targets)
   w       <- raked$weights
-  d_idx   <- as.integer(round(sp$dep_decile))
-  q_val   <- sp$imd_q
+  s10     <- sp$imd_score10
 
-  if (isTRUE(point_only) && !is.null(seed_obj$hln_prob_mean) && isTRUE(all.equal(sp$dep_decile, d_idx))) {
-    p_lit <- sum(w * seed_obj$stan_cells[["Health Literacy"]]$cell_prob_mean[, d_idx])
-    p_num <- sum(w * seed_obj$stan_cells[["Numeracy"]]$cell_prob_mean[, d_idx])
-    p_ict <- sum(w * seed_obj$stan_cells[["ICT Literacy"]]$cell_prob_mean[, d_idx])
-    p_hln <- sum(w * seed_obj$hln_prob_mean[, d_idx])
+  if (isTRUE(point_only) && !is.null(seed_obj$hln_prob_mean) && !is.null(seed_obj$score10_grid)) {
+    knots <- seed_obj$score10_grid
+    if (s10 >= min(knots) && s10 <= max(knots)) {
+      hi <- which(knots >= s10)[1]
+      lo <- max(1L, hi - 1L)
+      alpha <- if (hi == lo) 0 else (s10 - knots[lo]) / (knots[hi] - knots[lo])
 
-    return(list(
-      health_literacy = round(p_lit * 100, 1),
-      hln_combined    = round(p_hln * 100, 1),
-      ict_literacy    = round(p_ict * 100, 1),
-      it_literacy     = round(p_ict * 100, 1),
-      numeracy        = round(p_num * 100, 1),
-      profile_summary = sp,
-      ipf_meta = list(
-        iterations = raked$iterations,
-        max_error  = raked$max_error,
-        seed       = seed_obj$source
-      )
-    ))
+      interp_dot <- function(mat) {
+        p_lo <- sum(w * mat[, lo])
+        p_hi <- sum(w * mat[, hi])
+        (1 - alpha) * p_lo + alpha * p_hi
+      }
+
+      p_lit <- interp_dot(seed_obj$stan_cells[["Health Literacy"]]$cell_prob_mean)
+      p_num <- interp_dot(seed_obj$stan_cells[["Numeracy"]]$cell_prob_mean)
+      p_ict <- interp_dot(seed_obj$stan_cells[["ICT Literacy"]]$cell_prob_mean)
+      p_hln <- interp_dot(seed_obj$hln_prob_mean)
+
+      return(list(
+        health_literacy = round(p_lit * 100, 1),
+        hln_combined    = round(p_hln * 100, 1),
+        ict_literacy    = round(p_ict * 100, 1),
+        it_literacy     = round(p_ict * 100, 1),
+        numeracy        = round(p_num * 100, 1),
+        profile_summary = sp,
+        ipf_meta = list(
+          iterations = raked$iterations,
+          max_error  = raked$max_error,
+          seed       = seed_obj$source
+        )
+      ))
+    }
   }
 
   eval_domain_draws <- function(metric) {
     sc  <- seed_obj$stan_cells[[metric]]
-    eta <- sweep(sc$eta_fe, 2L, sc$b_imd * q_val, "+")
+    eta <- sweep(sc$eta_fe, 2L, sc$b_imd * s10, "+")
     inv_logit(eta) # 3072 x S
   }
 
@@ -280,9 +293,9 @@ compute_ame_ipf <- function(profile = NULL, metric = "Health Literacy", seed_obj
   w     <- raked$weights
   g     <- seed_obj$grid
 
-  base_eta <- sweep(sc$eta_fe, 2L, sc$b_imd * sp$imd_q, "+") # 3072 x S
+  base_eta <- sweep(sc$eta_fe, 2L, sc$b_imd * sp$imd_score10, "+") # 3072 x S
 
-  # Helper: binary counterfactual shift across all 3,072 cells and all S Stan draws
+  # Helper: binary counterfactual shift across all 3,072 cells and all S posterior draws
   bin_ate_draws <- function(is_one, beta_col, flip_sign = FALSE) {
     b_vec  <- D[, beta_col] # length S
     eta_0  <- base_eta - outer(as.numeric(is_one), b_vec)
@@ -291,10 +304,14 @@ compute_ame_ipf <- function(profile = NULL, metric = "Health Literacy", seed_obj
     if (flip_sign) -diff_s else diff_s
   }
 
-  # Helper: multi-category job/income shift across all 3,072 cells and S Stan draws
-  job_cur_int <- as.numeric(g$job_status == "intermediate") + ifelse(g$job_status == "other", 1 / 3, 0)
-  job_cur_hi  <- as.numeric(g$job_status == "higher")       + ifelse(g$job_status == "other", 1 / 3, 0)
-  eta_job_base <- base_eta - outer(job_cur_int, D[, "job_statusintermediate"]) - outer(job_cur_hi, D[, "job_statushigher"])
+  # Helper: multi-category job/income shift across all 3,072 cells and S posterior draws
+  job_cur_int <- as.numeric(g$job_status == "intermediate")
+  job_cur_hi  <- as.numeric(g$job_status == "higher")
+  job_cur_oth <- as.numeric(g$job_status == "other")
+  eta_job_base <- base_eta -
+    outer(job_cur_int, D[, "job_statusintermediate"]) -
+    outer(job_cur_hi,  D[, "job_statushigher"]) -
+    outer(job_cur_oth, D[, "job_statusother"])
   eta_job_low  <- eta_job_base
   eta_job_int  <- sweep(eta_job_base, 2L, D[, "job_statusintermediate"], "+")
   eta_job_hi   <- sweep(eta_job_base, 2L, D[, "job_statushigher"],       "+")
@@ -304,35 +321,37 @@ compute_ame_ipf <- function(profile = NULL, metric = "Health Literacy", seed_obj
   eta_inc_low <- base_eta - outer(inc_cur_hi, D[, "gross_income>=10000"]) - outer(inc_cur_oth, D[, "gross_incomeother"])
   eta_inc_hi  <- sweep(eta_inc_low, 2L, D[, "gross_income>=10000"], "+")
 
-  # IMD Q5 (least deprived) vs Q1 (most deprived)
-  eta_imd_q5 <- sweep(sc$eta_fe, 2L, sc$b_imd * 5, "+")
-  eta_imd_q1 <- sweep(sc$eta_fe, 2L, sc$b_imd * 1, "+")
+  # IMD Decile 10 (least deprived) vs Decile 1 (most deprived) using empirical IoD 2019 mean scores
+  s_least    <- as.numeric(seed_obj$decile_to_imd_score[["10"]]) / 10
+  s_most     <- as.numeric(seed_obj$decile_to_imd_score[["1"]])  / 10
+  eta_imd_10 <- sweep(sc$eta_fe, 2L, sc$b_imd * s_least, "+")
+  eta_imd_1  <- sweep(sc$eta_fe, 2L, sc$b_imd * s_most,  "+")
 
   spec <- list(
-    list(var = "Sex: Male vs Female",                     cat = "Demographics",
+    list(var = "Sex: Male vs Female",                      cat = "Demographics",
          d = bin_ate_draws(g$sex == "Male", "sexMale")),
-    list(var = "Age: 45+ vs 16-44",                       cat = "Demographics",
+    list(var = "Age: 45+ vs 16-44",                        cat = "Demographics",
          d = bin_ate_draws(g$age == ">=45", "age>=45")),
-    list(var = "Ethnicity: White vs BME",                 cat = "Demographics",
+    list(var = "Ethnicity: White vs BME",                  cat = "Demographics",
          d = bin_ate_draws(g$ethnicity == "BME", "ethnicityBME", flip_sign = TRUE)),
-    list(var = "UK Born: Yes vs No",                      cat = "Language & Background",
+    list(var = "UK Born: Yes vs No",                       cat = "Language & Background",
          d = bin_ate_draws(g$uk_born == "Yes", "uk_bornYes")),
-    list(var = "English First Language: Yes vs No",       cat = "Language & Background",
+    list(var = "English First Language: Yes vs No",        cat = "Language & Background",
          d = bin_ate_draws(g$english_lang == "Yes", "english_langYes")),
-    list(var = "Qualification: >=Level 2 vs <=Level 1",   cat = "Education & Work",
+    list(var = "Qualification: >=Level 2 vs <=Level 1",    cat = "Education & Work",
          d = bin_ate_draws(g$qualification == ">=level 2", "qualification>=level 2")),
-    list(var = "Working Status: Working vs Not Working",  cat = "Education & Work",
+    list(var = "Working Status: Working vs Not Working",   cat = "Education & Work",
          d = bin_ate_draws(g$workingstatus == "Yes", "workingstatusYes")),
-    list(var = "Occupation: Lower vs Higher Grade",       cat = "Education & Work",
+    list(var = "Occupation: Lower vs Higher Grade",        cat = "Education & Work",
          d = as.numeric(crossprod(w, inv_logit(eta_job_low) - inv_logit(eta_job_hi)))),
-    list(var = "Occupation: Intermediate vs Higher",      cat = "Education & Work",
+    list(var = "Occupation: Intermediate vs Higher",       cat = "Education & Work",
          d = as.numeric(crossprod(w, inv_logit(eta_job_int) - inv_logit(eta_job_hi)))),
-    list(var = "Gross Income: >=£10k vs <£10k",           cat = "Income, Housing & IMD",
+    list(var = "Gross Income: >=£10k vs <£10k",            cat = "Income, Housing & IMD",
          d = as.numeric(crossprod(w, inv_logit(eta_inc_hi) - inv_logit(eta_inc_low)))),
-    list(var = "Home Ownership: Owner vs Non-Owner",      cat = "Income, Housing & IMD",
+    list(var = "Home Ownership: Owner vs Non-Owner",       cat = "Income, Housing & IMD",
          d = bin_ate_draws(g$own_home == "Yes", "own_homeYes")),
-    list(var = "IMD Quintile: Least (Q5) vs Most (Q1)",   cat = "Income, Housing & IMD",
-         d = as.numeric(crossprod(w, inv_logit(eta_imd_q5) - inv_logit(eta_imd_q1))))
+    list(var = "IMD Decile: Least (D10) vs Most (D1)",     cat = "Income, Housing & IMD",
+         d = as.numeric(crossprod(w, inv_logit(eta_imd_10) - inv_logit(eta_imd_1))))
   )
 
   ate_mat <- do.call(cbind, lapply(spec, `[[`, "d"))
@@ -367,8 +386,8 @@ compute_cell_scatter_ipf <- function(profile = NULL,
   raked <- ipf_rake_weights(seed_obj$seed_w, seed_obj$idx_list, profile_to_ipf_targets(sp))
   w     <- raked$weights
 
-  # Posterior mean cell probability across all 250 real Stan draws
-  eta_mat <- sweep(sc$eta_fe, 2L, sc$b_imd * sp$imd_q, "+")
+  # Posterior mean cell probability across all 250 posterior draws
+  eta_mat <- sweep(sc$eta_fe, 2L, sc$b_imd * sp$imd_score10, "+")
   prob_c  <- rowMeans(inv_logit(eta_mat))
   cat_vec <- seed_obj$grid[[covariate]]
 

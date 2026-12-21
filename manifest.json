@@ -3205,7 +3205,7 @@
       "checksum": "81047cba2a221c74f53b87b73a89bf6a"
     },
     "data-raw/build_stan_posterior.R": {
-      "checksum": "af697548050f1ef0c048a45c55e21403"
+      "checksum": "c5bfc81c915edd0fb1040944bad8b360"
     },
     "data/healthliteracy_data.rda": {
       "checksum": "24423f28977b0ce984bd1ddc0f4f77b3"
@@ -3235,7 +3235,7 @@
       "checksum": "ab1f0936a1e21239f3c9b21b209cb9d3"
     },
     "inst/stan_posterior_draws.rds": {
-      "checksum": "228a1376f7b5dc18fb6a380290e671d2"
+      "checksum": "9cee6f966b848f4e1928610e355fe9f7"
     },
     "main_files/figure-html/unnamed-chunk-6-1.png": {
       "checksum": "d56f51a09eefdffde8e4ab83094744a9"
@@ -3358,10 +3358,10 @@
       "checksum": "dcc377006cd39925923d01053de0b5f3"
     },
     "R/england_data.R": {
-      "checksum": "f749dbe14419b5039a4f22357ad08e19"
+      "checksum": "7458023212d6a0cad8b1ca5574b8093b"
     },
     "R/ipf_engine.R": {
-      "checksum": "f90c6dab7001169096bde3fafa153550"
+      "checksum": "6f67f4776ba899a0ecdf9f2ebdc5331b"
     },
     "R/mod_custom_profile.R": {
       "checksum": "63a443d0fa3cb41a39482b7dcdbe1bbf"
@@ -3370,7 +3370,7 @@
       "checksum": "62b1ad4f386408dd518be3aed46eb9ad"
     },
     "R/mod_methodology.R": {
-      "checksum": "bd8e65a3d95c590ec77c926acce10d27"
+      "checksum": "b491e3fb7966fe88a87efbffc6d6bac7"
     },
     "R/mod_overview.R": {
       "checksum": "24aa1c9a22f0011a00de5be44d98f361"
@@ -3382,19 +3382,19 @@
       "checksum": "d606b717f5d915e90693d7e182ccb68d"
     },
     "R/mrp_engine.R": {
-      "checksum": "d4ed6f1bd869e18760e073dcd4bfa080"
+      "checksum": "96970cf70b640ddb4753d513698a73a8"
     },
     "R/theme.R": {
       "checksum": "fdee61e359c15d48f222a0b2acab6d77"
     },
     "tests/testthat/test-england_data.R": {
-      "checksum": "367a3ec5a80ca73d445597ea7b422203"
+      "checksum": "b61425d3fab9b95d7d76fb8f1ede00bd"
     },
     "tests/testthat/test-ipf_engine.R": {
-      "checksum": "08c7b24278877b9177c2d288815b1cd6"
+      "checksum": "f9c3dfef7b5c4404a28a8b8d85f8c14c"
     },
     "tests/testthat/test-modules.R": {
-      "checksum": "e17cbe1dfa500c4a2acdbe40835975d9"
+      "checksum": "fad9421068418a5474a6711447eabc7a"
     },
     "tests/testthat/test-mrp_engine.R": {
       "checksum": "d5bcf9674794e38498269d505d4d63c0"

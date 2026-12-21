@@ -66,7 +66,8 @@ load_default_profiles <- function(cov_path = "inst/england_la_covariates_2021.rd
         other = round(as.numeric(r$inc_other[1]), 1)
       ),
       pct_own_home = round(as.numeric(r$pct_own_home[1]), 1),
-      dep_decile   = as.integer(round(as.numeric(r$dep_decile[1])))
+      dep_decile   = as.integer(round(as.numeric(r$dep_decile[1]))),
+      imd_score    = round(as.numeric(r$imd_score[1]), 1)
     )
   }
 
@@ -94,7 +95,8 @@ load_default_profiles <- function(cov_path = "inst/england_la_covariates_2021.rd
     inc_high         = wmean("inc_high"),
     inc_other        = wmean("inc_other"),
     pct_own_home     = wmean("pct_own_home"),
-    dep_decile       = wmean("dep_decile")
+    dep_decile       = wmean("dep_decile"),
+    imd_score        = wmean("imd_score")
   )
 
   list(
@@ -150,14 +152,16 @@ resolve_metric_key <- function(metric) {
   "Health Literacy"
 }
 
-#' Map IMD decile (1 = most deprived .. 10 = least deprived) smoothly onto SfL IMD quintile scale (1..5)
-dep_decile_to_quintile <- function(dep_decile) {
-  d <- pmax(1, pmin(10, as.numeric(dep_decile)))
-  1 + (d - 1) * (4 / 9)
+#' Map IMD decile (1 = most deprived .. 10 = least deprived) to empirical IoD 2019 IMD score / 10
+dep_decile_to_imd_score10 <- function(dep_decile, stan_bundle = NULL) {
+  sb <- if (is.null(stan_bundle)) get_stan_bundle() else stan_bundle
+  d  <- pmax(1, pmin(10, as.numeric(dep_decile)))
+  scores <- as.numeric(sb$decile_to_imd_score)
+  as.numeric(approx(x = 1:10, y = scores, xout = d, rule = 2)$y) / 10
 }
 
 #' Standardize a user-supplied 11-covariate profile into clean proportions in [0, 1]
-standardize_profile_11 <- function(profile = NULL) {
+standardize_profile_11 <- function(profile = NULL, stan_bundle = NULL) {
   d <- get_default_profiles()$newham
   if (is.null(profile)) profile <- d
 
@@ -170,37 +174,40 @@ standardize_profile_11 <- function(profile = NULL) {
   job_raw <- if (is.null(profile$job_pct)) d$job_pct else as.numeric(profile$job_pct)
   inc_raw <- if (is.null(profile$income_pct)) d$income_pct else as.numeric(profile$income_pct)
   dep     <- if (is.null(profile$dep_decile) || !is.finite(profile$dep_decile)) d$dep_decile else as.numeric(profile$dep_decile)
+  dep     <- pmax(1, pmin(10, dep))
+
+  imd_score10 <- if (!is.null(profile$imd_score) && is.finite(profile$imd_score)) {
+    pmax(0, pmin(85, as.numeric(profile$imd_score))) / 10
+  } else {
+    dep_decile_to_imd_score10(dep, stan_bundle = stan_bundle)
+  }
 
   w_job_all <- setNames(
     normalize_weights(job_raw, default = unname(d$job_pct)),
     c("higher", "intermediate", "lower", "other")
   )
-  # Normalized shares across the 3 SfL regression job levels (lower / intermediate / higher)
-  w_job_sfl <- normalize_weights(w_job_all[c("lower", "intermediate", "higher")], default = c(1, 1, 1))
-  names(w_job_sfl) <- c("lower", "intermediate", "higher")
 
   list(
-    p_male     = 1 - get_pct("pct_female"),
-    p_female   = get_pct("pct_female"),
-    p_age45    = get_pct("pct_age_45plus"),
-    p_white    = get_pct("pct_white"),
-    p_bme      = 1 - get_pct("pct_white"),
-    p_uk_born  = get_pct("pct_uk_born"),
-    p_english  = get_pct("pct_english_lang"),
-    p_qual     = get_pct("pct_qual_high"),
-    p_working  = get_pct("pct_working"),
-    w_job      = w_job_all,
-    w_job_sfl  = w_job_sfl,
-    w_income   = setNames(normalize_weights(inc_raw, default = unname(d$income_pct)), c("low", "high", "other")),
-    p_own_home = get_pct("pct_own_home"),
-    dep_decile = pmax(1, pmin(10, dep)),
-    imd_q      = dep_decile_to_quintile(dep),
-    job_sum    = sum(job_raw, na.rm = TRUE),
-    income_sum = sum(inc_raw, na.rm = TRUE)
+    p_male      = 1 - get_pct("pct_female"),
+    p_female    = get_pct("pct_female"),
+    p_age45     = get_pct("pct_age_45plus"),
+    p_white     = get_pct("pct_white"),
+    p_bme       = 1 - get_pct("pct_white"),
+    p_uk_born   = get_pct("pct_uk_born"),
+    p_english   = get_pct("pct_english_lang"),
+    p_qual      = get_pct("pct_qual_high"),
+    p_working   = get_pct("pct_working"),
+    w_job       = w_job_all,
+    w_income    = setNames(normalize_weights(inc_raw, default = unname(d$income_pct)), c("low", "high", "other")),
+    p_own_home  = get_pct("pct_own_home"),
+    dep_decile  = dep,
+    imd_score10 = imd_score10,
+    job_sum     = sum(job_raw, na.rm = TRUE),
+    income_sum  = sum(inc_raw, na.rm = TRUE)
   )
 }
 
-#' Build a 1-row design vector matching the exact columns of Stan draws_fe (fit_fe_only.RData)
+#' Build a 1-row design vector matching the exact columns of SfL 2011 draws_sfl
 profile_to_design_vec <- function(sp, col_names) {
   v <- numeric(length(col_names))
   names(v) <- col_names
@@ -212,25 +219,24 @@ profile_to_design_vec <- function(sp, col_names) {
   v["english_langYes"]        <- sp$p_english
   v["qualification>=level 2"] <- sp$p_qual
   v["workingstatusYes"]       <- sp$p_working
-  v["job_statusintermediate"] <- sp$w_job_sfl[["intermediate"]]
-  v["job_statushigher"]       <- sp$w_job_sfl[["higher"]]
+  v["job_statusintermediate"] <- sp$w_job[["intermediate"]]
+  v["job_statushigher"]       <- sp$w_job[["higher"]]
+  v["job_statusother"]        <- sp$w_job[["other"]]
   v["gross_income>=10000"]    <- sp$w_income[["high"]]
   v["gross_incomeother"]      <- sp$w_income[["other"]]
   v["own_homeYes"]            <- sp$p_own_home
-  if ("imd" %in% col_names) v["imd"] <- sp$imd_q
-  imd_col <- paste0("b[(Intercept) imd:", as.integer(round(sp$imd_q)), "]")
-  if (imd_col %in% col_names) v[imd_col] <- 1
+  v["imd_score10"]            <- sp$imd_score10
   v
 }
 
 #' Predict prevalence of LOW Health Literacy, Low HLN, Low Numeracy, and Low ICT (%)
-#' directly from the 250 real Stan Bayesian posterior draws (fit_fe_only.RData, independent-marginal mode)
+#' directly from 250 Bayesian/Laplace posterior draws fitted to rim-weighted SfL 2011 microdata
 predict_profile_11 <- function(profile = NULL, stan_bundle = NULL) {
   sb <- if (is.null(stan_bundle)) get_stan_bundle() else stan_bundle
-  sp <- standardize_profile_11(profile)
+  sp <- standardize_profile_11(profile, stan_bundle = sb)
 
   eval_draws <- function(metric) {
-    D <- sb$draws_fe[[metric]]
+    D <- sb$draws_sfl[[metric]]
     x <- profile_to_design_vec(sp, colnames(D))
     inv_logit(as.numeric(D %*% x))
   }
@@ -265,13 +271,13 @@ predict_profile_11 <- function(profile = NULL, stan_bundle = NULL) {
 }
 
 #' Compute Bayesian posterior Average Marginal Effects across all 11 covariates
-#' directly from real Stan MCMC draws (fit_fe_only.RData; no hardcoded slopes or se_scale!)
+#' directly from 250 SfL 2011 posterior draws (zero hardcoded slopes or se_scale!)
 compute_ame_11 <- function(profile = NULL, metric = "Health Literacy", stan_bundle = NULL) {
   sb  <- if (is.null(stan_bundle)) get_stan_bundle() else stan_bundle
   key <- resolve_metric_key(metric)
-  D   <- sb$draws_fe[[key]]
+  D   <- sb$draws_sfl[[key]]
   cn  <- colnames(D)
-  sp  <- standardize_profile_11(profile)
+  sp  <- standardize_profile_11(profile, stan_bundle = sb)
   x0  <- profile_to_design_vec(sp, cn)
 
   contrast_draws <- function(set_1, set_0) {
@@ -281,34 +287,37 @@ compute_ame_11 <- function(profile = NULL, metric = "Health Literacy", stan_bund
     inv_logit(as.numeric(D %*% x1)) - inv_logit(as.numeric(D %*% x2))
   }
 
+  s_least <- dep_decile_to_imd_score10(10, sb)
+  s_most  <- dep_decile_to_imd_score10(1,  sb)
+
   spec <- list(
-    list(var = "Sex: Male vs Female",                     cat = "Demographics",
+    list(var = "Sex: Male vs Female",                      cat = "Demographics",
          d = contrast_draws(list(sexMale = 1), list(sexMale = 0))),
-    list(var = "Age: 45+ vs 16-44",                       cat = "Demographics",
+    list(var = "Age: 45+ vs 16-44",                        cat = "Demographics",
          d = contrast_draws(list(`age>=45` = 1), list(`age>=45` = 0))),
-    list(var = "Ethnicity: White vs BME",                 cat = "Demographics",
+    list(var = "Ethnicity: White vs BME",                  cat = "Demographics",
          d = contrast_draws(list(ethnicityBME = 0), list(ethnicityBME = 1))),
-    list(var = "UK Born: Yes vs No",                      cat = "Language & Background",
+    list(var = "UK Born: Yes vs No",                       cat = "Language & Background",
          d = contrast_draws(list(uk_bornYes = 1), list(uk_bornYes = 0))),
-    list(var = "English First Language: Yes vs No",       cat = "Language & Background",
+    list(var = "English First Language: Yes vs No",        cat = "Language & Background",
          d = contrast_draws(list(english_langYes = 1), list(english_langYes = 0))),
-    list(var = "Qualification: >=Level 2 vs <=Level 1",   cat = "Education & Work",
+    list(var = "Qualification: >=Level 2 vs <=Level 1",    cat = "Education & Work",
          d = contrast_draws(list(`qualification>=level 2` = 1), list(`qualification>=level 2` = 0))),
-    list(var = "Working Status: Working vs Not Working",  cat = "Education & Work",
+    list(var = "Working Status: Working vs Not Working",   cat = "Education & Work",
          d = contrast_draws(list(workingstatusYes = 1), list(workingstatusYes = 0))),
-    list(var = "Occupation: Lower vs Higher Grade",       cat = "Education & Work",
-         d = contrast_draws(list(job_statusintermediate = 0, job_statushigher = 0),
-                            list(job_statusintermediate = 0, job_statushigher = 1))),
-    list(var = "Occupation: Intermediate vs Higher",      cat = "Education & Work",
-         d = contrast_draws(list(job_statusintermediate = 1, job_statushigher = 0),
-                            list(job_statusintermediate = 0, job_statushigher = 1))),
-    list(var = "Gross Income: >=£10k vs <£10k",           cat = "Income, Housing & IMD",
+    list(var = "Occupation: Lower vs Higher Grade",        cat = "Education & Work",
+         d = contrast_draws(list(job_statusintermediate = 0, job_statushigher = 0, job_statusother = 0),
+                            list(job_statusintermediate = 0, job_statushigher = 1, job_statusother = 0))),
+    list(var = "Occupation: Intermediate vs Higher",       cat = "Education & Work",
+         d = contrast_draws(list(job_statusintermediate = 1, job_statushigher = 0, job_statusother = 0),
+                            list(job_statusintermediate = 0, job_statushigher = 1, job_statusother = 0))),
+    list(var = "Gross Income: >=£10k vs <£10k",            cat = "Income, Housing & IMD",
          d = contrast_draws(list(`gross_income>=10000` = 1, gross_incomeother = 0),
                             list(`gross_income>=10000` = 0, gross_incomeother = 0))),
-    list(var = "Home Ownership: Owner vs Non-Owner",      cat = "Income, Housing & IMD",
+    list(var = "Home Ownership: Owner vs Non-Owner",       cat = "Income, Housing & IMD",
          d = contrast_draws(list(own_homeYes = 1), list(own_homeYes = 0))),
-    list(var = "IMD Quintile: Least (Q5) vs Most (Q1)",   cat = "Income, Housing & IMD",
-         d = contrast_draws(list(imd = 5), list(imd = 1)))
+    list(var = "IMD Decile: Least (D10) vs Most (D1)",     cat = "Income, Housing & IMD",
+         d = contrast_draws(list(imd_score10 = s_least), list(imd_score10 = s_most)))
   )
 
   ate_mat <- do.call(cbind, lapply(spec, `[[`, "d"))
@@ -415,11 +424,14 @@ simulate_counterfactual_intervention <- function(profile,
     cf_prof$job_pct         <- round(new_job * 100, 2)
     policy_desc             <- sprintf("Progress %.0f%% of lower-grade workers (%.1f%% of area) to intermediate/higher", reach_pct, eligible_frac * 100)
   } else if (identical(intervention_type, "housing_deprivation")) {
-    # Shift r of non-homeowners to owner-occupied + move IMD decile upward proportionally (up to decile 10)
+    # Shift r of non-homeowners to owner-occupied + reduce IMD score proportionally toward least-deprived England decile
     eligible_frac        <- 1 - sp$p_own_home
     cf_prof$pct_own_home <- round((sp$p_own_home + r * eligible_frac) * 100, 2)
     cf_prof$dep_decile   <- round(pmin(10, sp$dep_decile + r * (10 - sp$dep_decile)))
-    policy_desc          <- sprintf("Improve tenure/IMD by %.0f%% of gap (IMD decile %d -> %d)", reach_pct, round(sp$dep_decile), cf_prof$dep_decile)
+    s_min                <- dep_decile_to_imd_score10(10, sb) * 10
+    cur_score            <- sp$imd_score10 * 10
+    cf_prof$imd_score    <- round(pmax(s_min, cur_score - r * pmax(0, cur_score - s_min)), 1)
+    policy_desc          <- sprintf("Improve tenure/IMD by %.0f%% of gap (IMD score %.1f -> %.1f)", reach_pct, cur_score, cf_prof$imd_score)
   } else {
     # Combined multi-component package: apply half of reach_pct across Qual, ESOL, and Job Progression
     r_half <- 0.5 * r

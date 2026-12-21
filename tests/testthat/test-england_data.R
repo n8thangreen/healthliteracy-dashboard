@@ -32,9 +32,9 @@ test_that("load_england_spatial_data calculates all 309 real Census 2021 LAs via
   expect_equal(newham$numeracy_pct,    nh_mrp$numeracy)
   expect_equal(newham$it_lit_pct,      nh_mrp$ict_literacy)
 
-  # Realistic England-wide Stan posterior MRP distribution (no copied GeoData values)
-  expect_true(mean(sp$las$health_lit_pct) >= 38 && mean(sp$las$health_lit_pct) <= 50)
-  expect_true(mean(sp$las$hl_num_combined) >= 60 && mean(sp$las$hl_num_combined) <= 80)
+  # Realistic England-wide SfL 2011 posterior MRP distribution aligned with GeoData (no copied values)
+  expect_true(mean(sp$las$health_lit_pct) >= 34 && mean(sp$las$health_lit_pct) <= 44)
+  expect_true(mean(sp$las$hl_num_combined) >= 48 && mean(sp$las$hl_num_combined) <= 62)
 
   # Combined HLN is a proper union: always >= max(Low Lit, Low Num) for all 309 LAs
   expect_true(all(sp$las$hl_num_combined >= pmax(sp$las$health_lit_pct, sp$las$numeracy_pct) - 0.1))
