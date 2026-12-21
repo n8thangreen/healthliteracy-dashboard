@@ -1,12 +1,17 @@
 # .rscignore
-# Files to ignore when deploying Shiny App to shinyapps.io
+# Files to ignore when deploying Shiny App to Posit Connect / shinyapps.io
 
 .git/
+.agents/
 .Rproj.user/
 main.qmd
 main.html
 main_files/
-inst/docs/
+tests/
+data-raw/
+images/
+Dockerfile
+.dockerignore
 .gitignore
 README.md
 healthliteracy-dashboard.Rproj

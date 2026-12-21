@@ -1,0 +1,178 @@
+# tests/testthat/test-modules.R
+library(testthat)
+library(shiny)
+
+repo_root <- normalizePath(file.path("..", ".."), mustWork = TRUE)
+source(file.path(repo_root, "R", "mrp_engine.R"))
+source(file.path(repo_root, "R", "ipf_engine.R"))
+source(file.path(repo_root, "R", "england_data.R"))
+source(file.path(repo_root, "R", "theme.R"))
+source(file.path(repo_root, "R", "mod_overview.R"))
+source(file.path(repo_root, "R", "mod_map_rankings.R"))
+source(file.path(repo_root, "R", "mod_custom_profile.R"))
+source(file.path(repo_root, "R", "mod_stratified.R"))
+source(file.path(repo_root, "R", "mod_simulator.R"))
+source(file.path(repo_root, "R", "mod_methodology.R"))
+
+hl_data_env  <- load_healthliteracy_data(file.path(repo_root, "data", "healthliteracy_data.rda"))
+newham_seed  <- build_newham_joint_seed(hl_data_env)
+spatial_data <- load_england_spatial_data(
+  rds_path     = file.path(repo_root, "inst", "england_lad_2021_simplified.rds"),
+  cov_path     = file.path(repo_root, "inst", "england_la_covariates_2021.rds"),
+  geojson_path = file.path(repo_root, "inst", "england_lad.geojson"),
+  joint_seed   = newham_seed
+)
+benchmarks <- get_national_benchmarks()
+
+test_that("mod_custom_profile_server computes 11-covariate % LOW predictions in IPF and Independent modes", {
+  testServer(
+    mod_custom_profile_server,
+    args = list(las = spatial_data$las, benchmarks = benchmarks, newham_seed = newham_seed),
+    {
+      session$setInputs(
+        corr_mode = "ipf",
+        pct_female = 50, pct_age_45plus = 28, pct_white = 31,
+        pct_uk_born = 46, pct_english_lang = 65,
+        pct_qual_high = 63, pct_working = 59,
+        job_higher = 26, job_interm = 21, job_lower = 26, job_other = 27,
+        pct_own_home = 33,
+        inc_low = 17, inc_high = 83, inc_other = 0,
+        dep_decile = 2
+      )
+      res_ipf <- session$returned$prediction()
+      expect_equal(res_ipf$health_literacy, 55.6)
+      expect_match(output$seed_footer, "Cell-level IPF")
+      expect_match(output$kpi_hln, "%$")
+      expect_match(output$kpi_hl,  "%$")
+      expect_match(output$kpi_num, "%$")
+      expect_match(output$kpi_ict, "%$")
+      expect_no_error(output$custom_dimensions_chart)
+      expect_no_error(output$custom_profile_composition)
+
+      # Switch to independent marginals
+      session$setInputs(corr_mode = "independent")
+      expect_match(output$seed_footer, "Independent marginals")
+    }
+  )
+})
+
+test_that("mod_map_rankings_server updates KPIs, map, and plots in both IPF and Independent modes", {
+  testServer(mod_map_rankings_server, args = list(spatial_data = spatial_data, benchmarks = benchmarks), {
+    session$setInputs(
+      selected_la = "Newham",
+      map_metric = "hl_num_combined",
+      corr_mode = "ipf",
+      map_type = "choropleth",
+      sub_tabs = "rankings_chart",
+      ranking_region_filter = "All England Regions",
+      ranking_top_n = "20"
+    )
+    expect_equal(output$kpi_hl_val, paste0(spatial_data$las$ipf_health_lit_pct[spatial_data$las$la_name == "Newham"], "%"))
+    expect_match(output$kpi_hln_title, "Newham")
+    expect_match(output$kpi_hln_diff, "England mean")
+    expect_no_error(output$england_map)
+    expect_no_error(output$la_benchmark_bar)
+    expect_no_error(output$ordered_ranking_barchart)
+    expect_no_error(output$la_table)
+
+    # Toggle to independent marginals
+    session$setInputs(corr_mode = "independent")
+    expect_equal(output$kpi_hl_val, paste0(spatial_data$las$health_lit_pct[spatial_data$las$la_name == "Newham"], "%"))
+    expect_no_error(output$ordered_ranking_barchart)
+  })
+})
+
+test_that("mod_stratified_server works in study, IPF, and independent modes", {
+  dummy_custom <- list(
+    inputs      = reactive(DEFAULT_PROFILE_NEWHAM),
+    prediction  = reactive(predict_profile_ipf(DEFAULT_PROFILE_NEWHAM, newham_seed)),
+    active_seed = reactive(newham_seed)
+  )
+
+  testServer(
+    mod_stratified_server,
+    args = list(las = spatial_data$las, hl_data_env = hl_data_env, custom_profile = dummy_custom, newham_seed = newham_seed),
+    {
+      # Live MRP mode (default) — single outcome + All Three Outcomes
+      session$setInputs(
+        data_source     = "mrp",
+        strat_la        = "Newham",
+        strat_metric    = "Health Literacy",
+        corr_mode       = "ipf",
+        mrp_scatter_cov = "qualification",
+        dyn_max_rank    = 4
+      )
+      expect_no_error(output$forest_plot)
+      expect_no_error(output$scatter_plot)
+      expect_no_error(output$sucra_plot)
+      expect_no_error(output$sucra_table)
+
+      session$setInputs(strat_metric = "All")
+      expect_no_error(output$forest_plot)
+
+      session$setInputs(
+        strat_la     = "Use Custom Population Profile",
+        strat_metric = "ICT Literacy"
+      )
+      expect_no_error(output$forest_plot)
+      expect_no_error(output$sucra_plot)
+
+      # Raw Stan ICT posterior draws (.rda) mode
+      session$setInputs(
+        data_source = "rda_ict",
+        stratum_var = "Overall",
+        scatter_cov = "qualification",
+        sucra_top_k = 4
+      )
+      expect_no_error(output$forest_plot)
+      expect_no_error(output$scatter_plot)
+      expect_no_error(output$sucra_plot)
+      expect_no_error(output$sucra_table)
+    }
+  )
+})
+
+test_that("mod_simulator_server produces negative ATE reductions on % LOW scale", {
+  dummy_custom <- list(
+    inputs     = reactive(DEFAULT_PROFILE_NEWHAM),
+    prediction = reactive(predict_profile_11(DEFAULT_PROFILE_NEWHAM))
+  )
+
+  testServer(
+    mod_simulator_server,
+    args = list(las = spatial_data$las, custom_profile = dummy_custom),
+    {
+      session$setInputs(
+        sim_la       = "Newham",
+        sim_subgroup = "low_edu",
+        sim_type     = "health_comm",
+        sim_effect   = 0.35
+      )
+      expect_match(output$post_hl, "%$")
+      expect_match(output$gain_hl, "ATE: -[0-9]")
+      expect_no_error(output$sim_before_after_chart)
+      expect_no_error(output$sim_stratified_benefit)
+    }
+  )
+})
+
+test_that("UI renders clean bslib Bootstrap 5 HTML with collapsed accordions", {
+  ui_html <- paste(
+    as.character(mod_overview_ui("ov")),
+    as.character(mod_map_rankings_ui("mr", spatial_data$las, benchmarks)),
+    as.character(mod_custom_profile_ui("cp", spatial_data$las)),
+    as.character(mod_stratified_ui("st", spatial_data$las, hl_data_env)),
+    as.character(mod_simulator_ui("sm", spatial_data$las)),
+    as.character(mod_methodology_ui("md")),
+    collapse = "\n"
+  )
+
+  expect_false(grepl('subtitle="Gain:', ui_html, fixed = TRUE))
+  expect_true(grepl("bslib-value-box", ui_html, fixed = TRUE))
+  expect_true(grepl("bslib-full-screen-enter", ui_html, fixed = TRUE))
+
+  cp_html <- as.character(mod_custom_profile_ui("cp", spatial_data$las))
+  expect_false(grepl("accordion-collapse collapse show", cp_html, fixed = TRUE))
+  expect_true(grepl("Use Newham survey correlation structure", cp_html, fixed = TRUE))
+  expect_true(grepl("Upload Local Survey Data", cp_html, fixed = TRUE))
+})

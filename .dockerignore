@@ -1,0 +1,15 @@
+.git/
+.agents/
+.Rproj.user/
+.Rhistory
+.RData
+.Ruserdata
+rsconnect/
+main_files/
+main.qmd
+main.html
+tests/
+data-raw/
+images/
+README.md
+*.Rproj
