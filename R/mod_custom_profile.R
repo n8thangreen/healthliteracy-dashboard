@@ -10,7 +10,7 @@ library(plotly)
 
 mod_custom_profile_ui <- function(id, las = NULL) {
   ns <- NS(id)
-  d  <- DEFAULT_PROFILE_NEWHAM
+  d  <- get_default_profiles()$newham
   la_choices <- if (!is.null(las)) sort(unique(las$la_name)) else c("Newham")
 
   layout_sidebar(
@@ -146,31 +146,35 @@ mod_custom_profile_ui <- function(id, las = NULL) {
       )
     ),
 
-    # Top KPI Value Boxes — all 4 % LOW metrics (lower = better)
+    # Top KPI Value Boxes — all 4 % LOW metrics with exact Bayesian 95% CrI
     layout_column_wrap(
       width = 1 / 4,
       fill  = FALSE,
       value_box(
         title    = "Low HL & Numeracy (HLN)",
         value    = textOutput(ns("kpi_hln"), inline = TRUE),
+        tags$span(class = "small", textOutput(ns("cri_hln"), inline = TRUE)),
         showcase = bs_icon("layers"),
         theme    = "primary"
       ),
       value_box(
         title    = "Low Literacy (Below L2)",
         value    = textOutput(ns("kpi_hl"), inline = TRUE),
+        tags$span(class = "small", textOutput(ns("cri_hl"), inline = TRUE)),
         showcase = bs_icon("clipboard2-pulse"),
         theme    = "info"
       ),
       value_box(
         title    = "Low Numeracy (Below L1)",
         value    = textOutput(ns("kpi_num"), inline = TRUE),
+        tags$span(class = "small", textOutput(ns("cri_num"), inline = TRUE)),
         showcase = bs_icon("calculator"),
         theme    = "success"
       ),
       value_box(
         title    = "Low ICT (Below EL3)",
         value    = textOutput(ns("kpi_ict"), inline = TRUE),
+        tags$span(class = "small", textOutput(ns("cri_ict"), inline = TRUE)),
         showcase = bs_icon("laptop"),
         theme    = "secondary"
       )
@@ -185,8 +189,8 @@ mod_custom_profile_ui <- function(id, las = NULL) {
         card_header(
           "Predicted % Low Literacy (Lower = Better)",
           info_tooltip(
-            "Predictions calibrated to Table 2 of the UCL/Newham BMC Public Health study across all 11 covariates. Toggle IPF vs Independent marginals in the sidebar to inspect the effect of joint covariate correlations.",
-            title = "About 11-covariate MRP predictions"
+            "Predictions evaluated directly across 250 real Bayesian Stan MCMC posterior draws (n8thangreen/healthliteracy). Toggle IPF vs Independent marginals in the sidebar to inspect the effect of joint covariate correlations.",
+            title = "About 11-covariate Stan MRP predictions"
           )
         ),
         plotlyOutput(ns("custom_dimensions_chart"), height = "100%"),
@@ -211,9 +215,10 @@ mod_custom_profile_ui <- function(id, las = NULL) {
   )
 }
 
-mod_custom_profile_server <- function(id, las = NULL, benchmarks, newham_seed = NULL) {
+mod_custom_profile_server <- function(id, las = NULL, benchmarks, newham_seed = NULL, stan_bundle = NULL) {
   moduleServer(id, function(input, output, session) {
     ns <- session$ns
+    default_profs  <- get_default_profiles()
     uploaded_state <- reactiveVal(NULL)
 
     apply_preset <- function(p) {
@@ -237,12 +242,12 @@ mod_custom_profile_server <- function(id, las = NULL, benchmarks, newham_seed = 
 
     observeEvent(input$preset_newham, {
       uploaded_state(NULL)
-      apply_preset(DEFAULT_PROFILE_NEWHAM)
+      apply_preset(default_profs$newham)
     })
 
     observeEvent(input$preset_england, {
       uploaded_state(NULL)
-      apply_preset(DEFAULT_PROFILE_ENGLAND)
+      apply_preset(default_profs$england)
     })
 
     # Downloadable anonymized survey CSV template
@@ -257,7 +262,7 @@ mod_custom_profile_server <- function(id, las = NULL, benchmarks, newham_seed = 
     observeEvent(input$survey_file, {
       req(input$survey_file$datapath)
 
-      fallback_prof <- DEFAULT_PROFILE_NEWHAM
+      fallback_prof <- default_profs$newham
       if (!is.null(las) && !is.null(input$fallback_la)) {
         row <- las[las$la_name == input$fallback_la, , drop = FALSE]
         if (nrow(row) > 0) fallback_prof <- extract_la_profile(row)
@@ -277,7 +282,7 @@ mod_custom_profile_server <- function(id, las = NULL, benchmarks, newham_seed = 
 
     observeEvent(input$clear_upload, {
       uploaded_state(NULL)
-      apply_preset(DEFAULT_PROFILE_NEWHAM)
+      apply_preset(default_profs$newham)
     })
 
     output$upload_status <- renderUI({
@@ -311,27 +316,28 @@ mod_custom_profile_server <- function(id, las = NULL, benchmarks, newham_seed = 
     })
 
     profile_inputs <- reactive({
+      d <- default_profs$newham
       list(
-        pct_female       = input$pct_female       %||% DEFAULT_PROFILE_NEWHAM$pct_female,
-        pct_age_45plus   = input$pct_age_45plus   %||% DEFAULT_PROFILE_NEWHAM$pct_age_45plus,
-        pct_white        = input$pct_white        %||% DEFAULT_PROFILE_NEWHAM$pct_white,
-        pct_uk_born      = input$pct_uk_born      %||% DEFAULT_PROFILE_NEWHAM$pct_uk_born,
-        pct_english_lang = input$pct_english_lang %||% DEFAULT_PROFILE_NEWHAM$pct_english_lang,
-        pct_qual_high    = input$pct_qual_high    %||% DEFAULT_PROFILE_NEWHAM$pct_qual_high,
-        pct_working      = input$pct_working      %||% DEFAULT_PROFILE_NEWHAM$pct_working,
+        pct_female       = input$pct_female       %||% d$pct_female,
+        pct_age_45plus   = input$pct_age_45plus   %||% d$pct_age_45plus,
+        pct_white        = input$pct_white        %||% d$pct_white,
+        pct_uk_born      = input$pct_uk_born      %||% d$pct_uk_born,
+        pct_english_lang = input$pct_english_lang %||% d$pct_english_lang,
+        pct_qual_high    = input$pct_qual_high    %||% d$pct_qual_high,
+        pct_working      = input$pct_working      %||% d$pct_working,
         job_pct = c(
-          higher       = input$job_higher %||% unname(DEFAULT_PROFILE_NEWHAM$job_pct["higher"]),
-          intermediate = input$job_interm %||% unname(DEFAULT_PROFILE_NEWHAM$job_pct["intermediate"]),
-          lower        = input$job_lower  %||% unname(DEFAULT_PROFILE_NEWHAM$job_pct["lower"]),
-          other        = input$job_other  %||% unname(DEFAULT_PROFILE_NEWHAM$job_pct["other"])
+          higher       = input$job_higher %||% unname(d$job_pct["higher"]),
+          intermediate = input$job_interm %||% unname(d$job_pct["intermediate"]),
+          lower        = input$job_lower  %||% unname(d$job_pct["lower"]),
+          other        = input$job_other  %||% unname(d$job_pct["other"])
         ),
         income_pct = c(
-          low   = input$inc_low   %||% unname(DEFAULT_PROFILE_NEWHAM$income_pct["low"]),
-          high  = input$inc_high  %||% unname(DEFAULT_PROFILE_NEWHAM$income_pct["high"]),
-          other = input$inc_other %||% unname(DEFAULT_PROFILE_NEWHAM$income_pct["other"])
+          low   = input$inc_low   %||% unname(d$income_pct["low"]),
+          high  = input$inc_high  %||% unname(d$income_pct["high"]),
+          other = input$inc_other %||% unname(d$income_pct["other"])
         ),
-        pct_own_home = input$pct_own_home %||% DEFAULT_PROFILE_NEWHAM$pct_own_home,
-        dep_decile   = input$dep_decile   %||% DEFAULT_PROFILE_NEWHAM$dep_decile
+        pct_own_home = input$pct_own_home %||% d$pct_own_home,
+        dep_decile   = input$dep_decile   %||% d$dep_decile
       )
     })
 
@@ -355,7 +361,7 @@ mod_custom_profile_server <- function(id, las = NULL, benchmarks, newham_seed = 
       if (identical(active_corr_mode(), "ipf") && !is.null(seed)) {
         predict_profile_ipf(prof, seed)
       } else {
-        predict_profile_11(prof)
+        predict_profile_11(prof, stan_bundle = stan_bundle)
       }
     })
 
@@ -372,10 +378,20 @@ mod_custom_profile_server <- function(id, las = NULL, benchmarks, newham_seed = 
     output$job_sum_badge    <- renderUI(sum_badge(custom_pred()$profile_summary$job_sum, "Occupation"))
     output$income_sum_badge <- renderUI(sum_badge(custom_pred()$profile_summary$income_sum, "Income"))
 
+    fmt_cri <- function(bounds) {
+      if (is.null(bounds) || length(bounds) != 2) return("")
+      paste0("95% CrI: [", bounds[1], "%, ", bounds[2], "%]")
+    }
+
     output$kpi_hln <- renderText(paste0(custom_pred()$hln_combined, "%"))
     output$kpi_hl  <- renderText(paste0(custom_pred()$health_literacy, "%"))
     output$kpi_num <- renderText(paste0(custom_pred()$numeracy, "%"))
     output$kpi_ict <- renderText(paste0(custom_pred()$ict_literacy, "%"))
+
+    output$cri_hln <- renderText(fmt_cri(custom_pred()$cri$hln_combined))
+    output$cri_hl  <- renderText(fmt_cri(custom_pred()$cri$health_literacy))
+    output$cri_num <- renderText(fmt_cri(custom_pred()$cri$numeracy))
+    output$cri_ict <- renderText(fmt_cri(custom_pred()$cri$ict_literacy))
 
     output$seed_footer <- renderText({
       res <- custom_pred()

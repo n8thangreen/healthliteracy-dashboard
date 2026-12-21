@@ -74,12 +74,13 @@ mod_map_rankings_ui <- function(id, las, benchmarks) {
           icon  = bs_icon("award"),
           tags$ul(
             class = "ke-benchmark-list",
-            tags$li(tags$span("SfL Low HLN (Combined)"), strong(paste0(benchmarks$sfl$hl_num_combined, "%"))),
-            tags$li(tags$span("SfL Low Literacy (L2)"),  strong(paste0(benchmarks$sfl$health_literacy, "%"))),
-            tags$li(tags$span("SfL Low Numeracy (L1)"),  strong(paste0(benchmarks$sfl$numeracy, "%"))),
-            tags$li(tags$span("SfL Low ICT (EL3)"),      strong(paste0(benchmarks$sfl$ict_literacy, "%"))),
-            tags$li(tags$span("PIAAC Low Literacy"),     strong(paste0(benchmarks$piaac$health_literacy, "%"))),
-            tags$li(tags$span("PIAAC Low Numeracy"),     strong(paste0(benchmarks$piaac$numeracy, "%")))
+            tags$li(tags$span("SfL 2011 Low HLN"),       strong(paste0(benchmarks$sfl$hl_num_combined, "%"))),
+            tags$li(tags$span("SfL 2011 Low Literacy"),  strong(paste0(benchmarks$sfl$health_literacy, "%"))),
+            tags$li(tags$span("SfL 2011 Low Numeracy"),  strong(paste0(benchmarks$sfl$numeracy, "%"))),
+            tags$li(tags$span("SfL 2011 Low ICT (EL3)"), strong(paste0(benchmarks$sfl$ict_literacy, "%"))),
+            tags$li(tags$span("GeoData Low HLN Mean"),   strong(paste0(benchmarks$geodata$hl_num_combined, "%"))),
+            tags$li(tags$span("GeoData Low Literacy"),   strong(paste0(benchmarks$geodata$health_literacy, "%"))),
+            tags$li(tags$span("PIAAC Low Literacy"),     strong(paste0(benchmarks$piaac$health_literacy, "%")))
           )
         )
       )

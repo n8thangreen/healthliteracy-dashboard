@@ -39,27 +39,32 @@ mod_methodology_ui <- function(id) {
         p("Because national Census tables publish marginal distributions per Local Authority rather than full 11-way individual microdata, the app supports ", strong("Deming–Stephan Iterative Proportional Fitting (raking)"), ". When ", tags$em("Use Newham survey correlation structure (IPF)"), " is selected, the 3,072-cell 10-way joint correlation structure from Newham's study data (", tags$code("mrp_data"), ") is raked onto each Local Authority's exact ONS Census 2021 + IoD 2019 marginals so cell-level post-stratification ", tags$code("sum_c w*_c * pi_c"), " and cell-level MRP-ATEs can be computed as-if individual-level data were observed."),
         p("Local authorities can also upload their own ", strong("anonymized resident survey"), " (CSV or Excel) in the Custom Profile Builder. The app extracts empirical weighted marginals and local covariate correlations, fills any missing columns from that LA's Census 2021 + IoD 2019 data, and runs IPF strictly in session memory without storing uploaded files."),
 
-        h5(class = "mt-3", "4. Average Marginal Effects (MRP-ATE) & Policy Simulations"),
-        p("Negative MRP-ATE values indicate an ", strong("improvement"), " (a reduction in the probability of low health literacy), and positive values indicate a worsening. Policy simulations apply a beneficial log-odds shift to targeted subgroups to compute both Individual Treatment Effects (ITE) and population-weighted Average Treatment Effects (ATE)."),
+        h5(class = "mt-3", "4. Average Marginal Effects (MRP-ATE) & Counterfactual Policy Simulations"),
+        p("Negative MRP-ATE values indicate an ", strong("improvement"), " (a reduction in the probability of low health literacy), and positive values indicate a worsening. All credible intervals, Rankograms, and SUCRA rankings are computed directly across 250 real Stan MCMC posterior draws — with zero hardcoded standard-error multipliers."),
+        p("The Policy Intervention Simulator performs ", strong("true counterfactual covariate-shift MRP"), ": rather than applying arbitrary effect-size multipliers, it shifts the area's actual eligible subgroup share (e.g., residents with ", tags$code("<=Level 1"), " qualifications, non-English first language, lower-grade occupations, or housing/IMD deprivation) and re-evaluates all 250 Stan posterior draws to obtain exact population ATEs and 95% credible intervals."),
 
         hr(),
 
-        h5("Data Provenance & Transparency"),
+        h5("Data Provenance & Transparency (Zero Hardcoded Model Parameters)"),
         div(
           class = "alert alert-light border",
           tags$ul(
             class = "mb-0",
             tags$li(
+              strong("Fitted Stan Bayesian Posterior Draws ("), tags$code("inst/stan_posterior_draws.rds"), strong("): "),
+              "250 post-warmup MCMC draws per outcome extracted directly from the fitted ", tags$code("rstanarm"), " models (", tags$code("fit_fe_only.RData"), " & ", tags$code("fit.RData"), ") in ", tags$code("n8thangreen/healthliteracy"), ", alongside the empirical Skills for Life 2011 Literacy–Numeracy correlation (", tags$code("rho = 0.4406"), ", ", tags$code("n = 4,652"), ")."
+            ),
+            tags$li(
               strong("UCL / Newham Council Study Data ("), tags$code("data/healthliteracy_data.rda"), strong("): "),
-              "Contains Bayesian MRP post-stratification tables (Newham Residents Survey 2023 + UK Census 2021 + LFS 2024) and 20 posterior draws across 11 covariates powering the Stratified Explorer."
+              "Provides the 3,072-cell Newham Residents Survey + LFS covariate joint correlation seed (", tags$code("mrp_data"), ") for IPF raking and raw 20-draw Stan ICT posterior draws (", tags$code("strat_ame_data"), ")."
             ),
             tags$li(
               strong("England-Wide 309 Local Authority Map (ONS Census 2021 + IoD 2019): "),
-              "Every Local Authority estimate is calculated directly by passing official ONS Census 2021 Topic Summaries (TS004, TS007A, TS008, TS021, TS024, TS054, TS062, TS066, TS067) and MHCLG English Indices of Deprivation 2019 (File 10 IMD & Income summaries, mapped onto ONS December 2021 LAD boundaries) through the Table 2-calibrated MRP engine — rather than repeating GeoData values."
+              "Every Local Authority estimate is calculated directly by passing official ONS Census 2021 Topic Summaries (TS004, TS007A, TS008, TS021, TS024, TS054, TS062, TS066, TS067) and MHCLG English Indices of Deprivation 2019 (File 10 IMD & Income summaries, mapped onto ONS December 2021 LAD boundaries) through the real Stan MCMC MRP engine — never copying GeoData values."
             ),
             tags$li(
-              strong("National Benchmarks: "),
-              "Reference lines reflect England % below threshold from Skills for Life 2011 / Rowlands et al. (2015) (~43% low literacy, ~58.3% low HLN) and mapped OECD PIAAC sensitivity benchmarks."
+              strong("National Benchmarks ("), tags$code("inst/benchmarks.csv"), strong("): "),
+              "External reference values loaded directly from CSV: rim-weighted Skills for Life 2011 microdata (Low Literacy 43.4%, Low Numeracy 49.1%, Low HLN 59.9%, Low ICT 9.4%), University of Southampton / NHS England GeoData England means, and mapped OECD PIAAC benchmarks."
             )
           )
         ),

@@ -3199,10 +3199,13 @@
       "checksum": "3dbb572509fe961bb13d968a989e3f49"
     },
     "app.R": {
-      "checksum": "d67d6a28785babce7ac82207b293d458"
+      "checksum": "84a3962ab2484a6721583cc1b23fc116"
     },
     "data-raw/build_england_census_2021.R": {
       "checksum": "81047cba2a221c74f53b87b73a89bf6a"
+    },
+    "data-raw/build_stan_posterior.R": {
+      "checksum": "af697548050f1ef0c048a45c55e21403"
     },
     "data/healthliteracy_data.rda": {
       "checksum": "24423f28977b0ce984bd1ddc0f4f77b3"
@@ -3212,6 +3215,9 @@
     },
     "images/screenshot.png": {
       "checksum": "cc33d6063607649078f70173ca3c0bcc"
+    },
+    "inst/benchmarks.csv": {
+      "checksum": "1bc90250400e87b80de7aee551342540"
     },
     "inst/docs/Health_Literacy___BMC_Public_Health.pdf": {
       "checksum": "e0961ca2175f0541246213e0e92244f9"
@@ -3227,6 +3233,9 @@
     },
     "inst/england_lad_2021_simplified.rds": {
       "checksum": "ab1f0936a1e21239f3c9b21b209cb9d3"
+    },
+    "inst/stan_posterior_draws.rds": {
+      "checksum": "228a1376f7b5dc18fb6a380290e671d2"
     },
     "main_files/figure-html/unnamed-chunk-6-1.png": {
       "checksum": "d56f51a09eefdffde8e4ab83094744a9"
@@ -3349,46 +3358,46 @@
       "checksum": "dcc377006cd39925923d01053de0b5f3"
     },
     "R/england_data.R": {
-      "checksum": "3167fe591429e824b30e0b6d41c0ce3f"
+      "checksum": "f749dbe14419b5039a4f22357ad08e19"
     },
     "R/ipf_engine.R": {
-      "checksum": "85672d12ab8adc63d3a3f229ea0363a0"
+      "checksum": "f90c6dab7001169096bde3fafa153550"
     },
     "R/mod_custom_profile.R": {
-      "checksum": "5d14e021aab8d2812b20465969b73de8"
+      "checksum": "63a443d0fa3cb41a39482b7dcdbe1bbf"
     },
     "R/mod_map_rankings.R": {
-      "checksum": "2c9b986e07d790f24b01f7162db1d550"
+      "checksum": "62b1ad4f386408dd518be3aed46eb9ad"
     },
     "R/mod_methodology.R": {
-      "checksum": "94ced43c19727aa690d08fc4a60e4e9c"
+      "checksum": "bd8e65a3d95c590ec77c926acce10d27"
     },
     "R/mod_overview.R": {
-      "checksum": "5a19fecb18fb80d1b8abb9a5b408067a"
+      "checksum": "24aa1c9a22f0011a00de5be44d98f361"
     },
     "R/mod_simulator.R": {
-      "checksum": "50599b9bb9a38236aa7c8e013aa9e789"
+      "checksum": "cce46b49c6d8c5420ee664dc24d40650"
     },
     "R/mod_stratified.R": {
-      "checksum": "d72a6581a386e2a1024f66c7d3c45582"
+      "checksum": "d606b717f5d915e90693d7e182ccb68d"
     },
     "R/mrp_engine.R": {
-      "checksum": "ea6d9b5ca011cd2d52685d86cb6ec2df"
+      "checksum": "d4ed6f1bd869e18760e073dcd4bfa080"
     },
     "R/theme.R": {
-      "checksum": "00332446aa1b3676ca19a309815d8ac0"
+      "checksum": "fdee61e359c15d48f222a0b2acab6d77"
     },
     "tests/testthat/test-england_data.R": {
-      "checksum": "38d9692d492ade2c034fe5015939ed16"
+      "checksum": "367a3ec5a80ca73d445597ea7b422203"
     },
     "tests/testthat/test-ipf_engine.R": {
-      "checksum": "4ead1abf51306c8a5fd556f32e9a5d3d"
+      "checksum": "08c7b24278877b9177c2d288815b1cd6"
     },
     "tests/testthat/test-modules.R": {
-      "checksum": "ab8d3bc34c93f8b81703c8ea84aa23e9"
+      "checksum": "e17cbe1dfa500c4a2acdbe40835975d9"
     },
     "tests/testthat/test-mrp_engine.R": {
-      "checksum": "009fcac43be4a27a1f9469d98ab411f6"
+      "checksum": "d5bcf9674794e38498269d505d4d63c0"
     },
     "www/newham-london-logo.png": {
       "checksum": "7083a4cd253077bf84f8767a0fc2c1ff"

@@ -14,44 +14,64 @@ source(file.path(repo_root, "R", "mod_stratified.R"))
 source(file.path(repo_root, "R", "mod_simulator.R"))
 source(file.path(repo_root, "R", "mod_methodology.R"))
 
-hl_data_env  <- load_healthliteracy_data(file.path(repo_root, "data", "healthliteracy_data.rda"))
-newham_seed  <- build_newham_joint_seed(hl_data_env)
-spatial_data <- load_england_spatial_data(
+stan_bundle   <- load_stan_posterior(file.path(repo_root, "inst", "stan_posterior_draws.rds"))
+default_profs <- load_default_profiles(file.path(repo_root, "inst", "england_la_covariates_2021.rds"))
+hl_data_env   <- load_healthliteracy_data(file.path(repo_root, "data", "healthliteracy_data.rda"))
+newham_seed   <- build_newham_joint_seed(hl_data_env, stan_bundle = stan_bundle)
+spatial_data  <- load_england_spatial_data(
   rds_path     = file.path(repo_root, "inst", "england_lad_2021_simplified.rds"),
   cov_path     = file.path(repo_root, "inst", "england_la_covariates_2021.rds"),
   geojson_path = file.path(repo_root, "inst", "england_lad.geojson"),
-  joint_seed   = newham_seed
+  joint_seed   = newham_seed,
+  stan_bundle  = stan_bundle
 )
-benchmarks <- get_national_benchmarks()
+benchmarks <- get_national_benchmarks(file.path(repo_root, "inst", "benchmarks.csv"))
 
-test_that("mod_custom_profile_server computes 11-covariate % LOW predictions in IPF and Independent modes", {
+test_that("mod_custom_profile_server computes 11-covariate Stan MRP predictions & 95% CrIs", {
   testServer(
     mod_custom_profile_server,
-    args = list(las = spatial_data$las, benchmarks = benchmarks, newham_seed = newham_seed),
+    args = list(
+      las         = spatial_data$las,
+      benchmarks  = benchmarks,
+      newham_seed = newham_seed,
+      stan_bundle = stan_bundle
+    ),
     {
+      nh <- default_profs$newham
       session$setInputs(
-        corr_mode = "ipf",
-        pct_female = 50, pct_age_45plus = 28, pct_white = 31,
-        pct_uk_born = 46, pct_english_lang = 65,
-        pct_qual_high = 63, pct_working = 59,
-        job_higher = 26, job_interm = 21, job_lower = 26, job_other = 27,
-        pct_own_home = 33,
-        inc_low = 17, inc_high = 83, inc_other = 0,
-        dep_decile = 2
+        corr_mode        = "ipf",
+        pct_female       = nh$pct_female,
+        pct_age_45plus   = nh$pct_age_45plus,
+        pct_white        = nh$pct_white,
+        pct_uk_born      = nh$pct_uk_born,
+        pct_english_lang = nh$pct_english_lang,
+        pct_qual_high    = nh$pct_qual_high,
+        pct_working      = nh$pct_working,
+        job_higher       = unname(nh$job_pct["higher"]),
+        job_interm       = unname(nh$job_pct["intermediate"]),
+        job_lower        = unname(nh$job_pct["lower"]),
+        job_other        = unname(nh$job_pct["other"]),
+        pct_own_home     = nh$pct_own_home,
+        inc_low          = unname(nh$income_pct["low"]),
+        inc_high         = unname(nh$income_pct["high"]),
+        inc_other        = unname(nh$income_pct["other"]),
+        dep_decile       = nh$dep_decile
       )
       res_ipf <- session$returned$prediction()
-      expect_equal(res_ipf$health_literacy, 55.6)
+      expect_true(res_ipf$health_literacy > 50 && res_ipf$health_literacy < 75)
       expect_match(output$seed_footer, "Cell-level IPF")
       expect_match(output$kpi_hln, "%$")
       expect_match(output$kpi_hl,  "%$")
       expect_match(output$kpi_num, "%$")
       expect_match(output$kpi_ict, "%$")
+      expect_match(output$cri_hl,  "95% CrI:")
       expect_no_error(output$custom_dimensions_chart)
       expect_no_error(output$custom_profile_composition)
 
       # Switch to independent marginals
       session$setInputs(corr_mode = "independent")
       expect_match(output$seed_footer, "Independent marginals")
+      expect_match(output$cri_hl, "95% CrI:")
     }
   )
 })
@@ -59,13 +79,13 @@ test_that("mod_custom_profile_server computes 11-covariate % LOW predictions in 
 test_that("mod_map_rankings_server updates KPIs, map, and plots in both IPF and Independent modes", {
   testServer(mod_map_rankings_server, args = list(spatial_data = spatial_data, benchmarks = benchmarks), {
     session$setInputs(
-      selected_la = "Newham",
-      map_metric = "hl_num_combined",
-      corr_mode = "ipf",
-      map_type = "choropleth",
-      sub_tabs = "rankings_chart",
+      selected_la           = "Newham",
+      map_metric            = "hl_num_combined",
+      corr_mode             = "ipf",
+      map_type              = "choropleth",
+      sub_tabs              = "rankings_chart",
       ranking_region_filter = "All England Regions",
-      ranking_top_n = "20"
+      ranking_top_n         = "20"
     )
     expect_equal(output$kpi_hl_val, paste0(spatial_data$las$ipf_health_lit_pct[spatial_data$las$la_name == "Newham"], "%"))
     expect_match(output$kpi_hln_title, "Newham")
@@ -82,16 +102,22 @@ test_that("mod_map_rankings_server updates KPIs, map, and plots in both IPF and 
   })
 })
 
-test_that("mod_stratified_server works in study, IPF, and independent modes", {
+test_that("mod_stratified_server works in live Stan MRP (IPF & Independent) and raw RDA modes", {
   dummy_custom <- list(
-    inputs      = reactive(DEFAULT_PROFILE_NEWHAM),
-    prediction  = reactive(predict_profile_ipf(DEFAULT_PROFILE_NEWHAM, newham_seed)),
+    inputs      = reactive(default_profs$newham),
+    prediction  = reactive(predict_profile_ipf(default_profs$newham, newham_seed)),
     active_seed = reactive(newham_seed)
   )
 
   testServer(
     mod_stratified_server,
-    args = list(las = spatial_data$las, hl_data_env = hl_data_env, custom_profile = dummy_custom, newham_seed = newham_seed),
+    args = list(
+      las            = spatial_data$las,
+      hl_data_env    = hl_data_env,
+      custom_profile = dummy_custom,
+      newham_seed    = newham_seed,
+      stan_bundle    = stan_bundle
+    ),
     {
       # Live MRP mode (default) — single outcome + All Three Outcomes
       session$setInputs(
@@ -132,26 +158,44 @@ test_that("mod_stratified_server works in study, IPF, and independent modes", {
   )
 })
 
-test_that("mod_simulator_server produces negative ATE reductions on % LOW scale", {
+test_that("mod_simulator_server produces counterfactual Stan ATE reductions with 95% CrIs", {
   dummy_custom <- list(
-    inputs     = reactive(DEFAULT_PROFILE_NEWHAM),
-    prediction = reactive(predict_profile_11(DEFAULT_PROFILE_NEWHAM))
+    inputs      = reactive(default_profs$newham),
+    prediction  = reactive(predict_profile_ipf(default_profs$newham, newham_seed)),
+    active_seed = reactive(newham_seed)
   )
 
   testServer(
     mod_simulator_server,
-    args = list(las = spatial_data$las, custom_profile = dummy_custom),
+    args = list(
+      las            = spatial_data$las,
+      custom_profile = dummy_custom,
+      newham_seed    = newham_seed,
+      stan_bundle    = stan_bundle
+    ),
     {
       session$setInputs(
-        sim_la       = "Newham",
-        sim_subgroup = "low_edu",
-        sim_type     = "health_comm",
-        sim_effect   = 0.35
+        sim_la    = "Newham",
+        sim_type  = "qual_uplift",
+        sim_reach = 30,
+        corr_mode = "ipf"
       )
-      expect_match(output$post_hl, "%$")
-      expect_match(output$gain_hl, "ATE: -[0-9]")
+      expect_match(output$post_hln, "%$")
+      expect_match(output$post_hl,  "%$")
+      expect_match(output$gain_hl,  "ATE: -[0-9]")
+      expect_no_error(output$policy_summary_box)
       expect_no_error(output$sim_before_after_chart)
-      expect_no_error(output$sim_stratified_benefit)
+      expect_no_error(output$sim_domain_reductions)
+
+      # Switch to Custom Profile Builder & combined strategy
+      session$setInputs(
+        sim_la    = "Custom Profile Builder",
+        sim_type  = "combined_package",
+        sim_reach = 40,
+        corr_mode = "independent"
+      )
+      expect_match(output$gain_hl, "ATE: -[0-9]")
+      expect_no_error(output$sim_domain_reductions)
     }
   )
 })

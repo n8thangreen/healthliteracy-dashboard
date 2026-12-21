@@ -114,8 +114,8 @@ label_with_tooltip <- function(label, tip, title = paste("About", label)) {
 
 #' Concise data provenance badge with explanatory tooltip
 #'
-#' @param type "study" (Newham/UCL Bayesian MRP survey data), "census_mrp" (ONS Census 2021 + IoD 2019 MRP), or "illustrative"
-data_provenance_badge <- function(type = c("study", "census_mrp", "illustrative")) {
+#' @param type "study", "census_mrp", "stan_mrp", or "illustrative"
+data_provenance_badge <- function(type = c("study", "census_mrp", "stan_mrp", "illustrative")) {
   type <- match.arg(type)
   if (type == "study") {
     bslib::tooltip(
@@ -131,9 +131,18 @@ data_provenance_badge <- function(type = c("study", "census_mrp", "illustrative"
       tags$span(
         class = "badge rounded-pill text-bg-info text-white ms-2 fw-normal",
         bsicons::bs_icon("database-check", class = "me-1"),
-        "MRP: Census 2021 + IoD 2019"
+        "Stan MRP: Census 2021 + IoD 2019"
       ),
-      "Calculated via the 11-covariate MRP model using official ONS Census 2021 Topic Summaries and MHCLG Indices of Deprivation 2019 per Local Authority."
+      "Calculated directly from 250 Bayesian Stan MCMC posterior draws (n8thangreen/healthliteracy) applied to official ONS Census 2021 + MHCLG IoD 2019 covariates per Local Authority."
+    )
+  } else if (type == "stan_mrp") {
+    bslib::tooltip(
+      tags$span(
+        class = "badge rounded-pill text-bg-primary ms-2 fw-normal",
+        bsicons::bs_icon("cpu", class = "me-1"),
+        "Stan Counterfactual MRP (250 MCMC Draws)"
+      ),
+      "Computed draw-by-draw across 250 real Stan Bayesian posterior draws via counterfactual shifts to real local covariates (zero hardcoded multipliers)."
     )
   } else {
     bslib::tooltip(
@@ -142,7 +151,7 @@ data_provenance_badge <- function(type = c("study", "census_mrp", "illustrative"
         bsicons::bs_icon("exclamation-triangle", class = "me-1"),
         "Illustrative Model"
       ),
-      "Interactive policy simulation model calibrated to Table 2 MRP-ATEs."
+      "Interactive policy simulation model."
     )
   }
 }

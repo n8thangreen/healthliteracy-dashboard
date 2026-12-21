@@ -31,10 +31,11 @@ if (dir.exists("inst/docs")) {
   shiny::addResourcePath("docs", normalizePath("inst/docs", winslash = "/"))
 }
 
-# Load static datasets & build 3,072-cell Newham joint seed ONCE at startup (shared across sessions)
+# Load static datasets, real Stan MCMC posterior draws, & 3,072-cell Newham seed ONCE at startup
+stan_bundle  <- load_stan_posterior()
 hl_data_env  <- load_healthliteracy_data()
-newham_seed  <- build_newham_joint_seed(hl_data_env)
-spatial_data <- load_england_spatial_data(joint_seed = newham_seed)
+newham_seed  <- build_newham_joint_seed(hl_data_env, stan_bundle = stan_bundle)
+spatial_data <- load_england_spatial_data(joint_seed = newham_seed, stan_bundle = stan_bundle)
 benchmarks   <- get_national_benchmarks()
 
 ui <- page_navbar(
@@ -109,16 +110,24 @@ server <- function(input, output, session) {
     "custom_profile",
     las         = spatial_data$las,
     benchmarks  = benchmarks,
-    newham_seed = newham_seed
+    newham_seed = newham_seed,
+    stan_bundle = stan_bundle
   )
   mod_stratified_server(
     "stratified",
     las            = spatial_data$las,
     hl_data_env    = hl_data_env,
     custom_profile = custom_profile,
-    newham_seed    = newham_seed
+    newham_seed    = newham_seed,
+    stan_bundle    = stan_bundle
   )
-  mod_simulator_server("simulator", las = spatial_data$las, custom_profile = custom_profile)
+  mod_simulator_server(
+    "simulator",
+    las            = spatial_data$las,
+    custom_profile = custom_profile,
+    newham_seed    = newham_seed,
+    stan_bundle    = stan_bundle
+  )
   mod_methodology_server("methodology")
 }
 

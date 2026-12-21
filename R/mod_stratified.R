@@ -164,7 +164,7 @@ mod_stratified_ui <- function(id, las, hl_data_env) {
   )
 }
 
-mod_stratified_server <- function(id, las, hl_data_env, custom_profile, newham_seed = NULL) {
+mod_stratified_server <- function(id, las, hl_data_env, custom_profile, newham_seed = NULL, stan_bundle = NULL) {
   moduleServer(id, function(input, output, session) {
     # Active target profile & seed for Live MRP mode
     mrp_target <- reactive({
@@ -187,7 +187,7 @@ mod_stratified_server <- function(id, las, hl_data_env, custom_profile, newham_s
       if (identical(mode, "ipf") && !is.null(tgt$seed)) {
         compute_ame_ipf(profile = tgt$profile, metric = metric_key, seed_obj = tgt$seed)
       } else {
-        compute_ame_11(profile = tgt$profile, metric = metric_key)
+        compute_ame_11(profile = tgt$profile, metric = metric_key, stan_bundle = stan_bundle)
       }
     }
 

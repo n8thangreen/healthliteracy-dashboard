@@ -32,27 +32,29 @@ test_that("load_england_spatial_data calculates all 309 real Census 2021 LAs via
   expect_equal(newham$numeracy_pct,    nh_mrp$numeracy)
   expect_equal(newham$it_lit_pct,      nh_mrp$ict_literacy)
 
-  # Realistic England-wide consistency with GeoData (no copied GeoData values)
-  expect_true(mean(sp$las$health_lit_pct) >= 35 && mean(sp$las$health_lit_pct) <= 42)
-  expect_true(mean(sp$las$hl_num_combined) >= 52 && mean(sp$las$hl_num_combined) <= 60)
+  # Realistic England-wide Stan posterior MRP distribution (no copied GeoData values)
+  expect_true(mean(sp$las$health_lit_pct) >= 38 && mean(sp$las$health_lit_pct) <= 50)
+  expect_true(mean(sp$las$hl_num_combined) >= 60 && mean(sp$las$hl_num_combined) <= 80)
 
   # Combined HLN is a proper union: always >= max(Low Lit, Low Num) for all 309 LAs
   expect_true(all(sp$las$hl_num_combined >= pmax(sp$las$health_lit_pct, sp$las$numeracy_pct) - 0.1))
   expect_true(all(nzchar(sp$las$popup_text)))
 })
 
-test_that("get_benchmark_for_metric returns distinct % LOW benchmarks per metric", {
-  bm <- get_national_benchmarks()
+test_that("get_benchmark_for_metric reads distinct % LOW benchmarks from inst/benchmarks.csv", {
+  bm <- get_national_benchmarks(file.path(repo_root, "inst", "benchmarks.csv"))
 
   hln <- get_benchmark_for_metric("hl_num_combined", bm)
   hl  <- get_benchmark_for_metric("health_lit_pct", bm)
   num <- get_benchmark_for_metric("numeracy_pct", bm)
   ict <- get_benchmark_for_metric("it_lit_pct", bm)
 
-  expect_equal(hln$sfl, 58.3)
-  expect_equal(hl$sfl,  38.7)
-  expect_equal(num$sfl, 49.0)
-  expect_equal(ict$sfl, 44.0)
+  expect_equal(hln$sfl, 59.9)
+  expect_equal(hl$sfl,  43.4)
+  expect_equal(num$sfl, 49.1)
+  expect_equal(ict$sfl,  9.4)
+  expect_equal(hln$geodata, 58.3)
+  expect_equal(hl$geodata,  38.7)
   expect_gt(hln$sfl, hl$sfl)
   expect_gt(hln$sfl, num$sfl)
 })

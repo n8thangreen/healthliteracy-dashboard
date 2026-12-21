@@ -71,9 +71,11 @@ build_la_popups <- function(la_name, region, hln, hl, num, ict, dep_decile, imd_
 #' @param g sf object with LAD21CD/LAD21NM polygons
 #' @param cov_path Path to inst/england_la_covariates_2021.rds
 #' @param joint_seed Optional seed object from build_newham_joint_seed() for cell-level IPF MRP
+#' @param stan_bundle Optional Stan posterior bundle from load_stan_posterior()
 build_england_la_table <- function(g,
                                    cov_path = "inst/england_la_covariates_2021.rds",
-                                   joint_seed = NULL) {
+                                   joint_seed = NULL,
+                                   stan_bundle = NULL) {
   if (!file.exists(cov_path)) {
     stop("Census 2021 + IMD 2019 covariate file not found at ", cov_path,
          ". Run data-raw/build_england_census_2021.R to generate it.")
@@ -137,14 +139,14 @@ build_england_la_table <- function(g,
       dep_decile   = joined$dep_decile[i]
     )
 
-    pred <- predict_profile_11(prof)
+    pred <- predict_profile_11(prof, stan_bundle = stan_bundle)
     low_hl[i]  <- pred$health_literacy
     low_hln[i] <- pred$hln_combined
     low_num[i] <- pred$numeracy
     low_ict[i] <- pred$ict_literacy
 
     if (use_ipf) {
-      pred_ipf   <- predict_profile_ipf(prof, joint_seed)
+      pred_ipf   <- predict_profile_ipf(prof, joint_seed, point_only = TRUE)
       ipf_hl[i]  <- pred_ipf$health_literacy
       ipf_hln[i] <- pred_ipf$hln_combined
       ipf_num[i] <- pred_ipf$numeracy
@@ -251,9 +253,15 @@ extract_la_profile <- function(la_row) {
 load_england_spatial_data <- function(rds_path = "inst/england_lad_2021_simplified.rds",
                                       cov_path = "inst/england_la_covariates_2021.rds",
                                       geojson_path = "inst/england_lad.geojson",
-                                      joint_seed = NULL) {
+                                      joint_seed = NULL,
+                                      stan_bundle = NULL) {
   g <- read_england_lad_sf(rds_path = rds_path, geojson_path = geojson_path)
-  la_df <- build_england_la_table(g, cov_path = cov_path, joint_seed = joint_seed)
+  la_df <- build_england_la_table(
+    g,
+    cov_path    = cov_path,
+    joint_seed  = joint_seed,
+    stan_bundle = stan_bundle
+  )
 
   sf_out <- sf::st_sf(la_df, geometry = sf::st_geometry(g))
   list(las = la_df, sf = sf_out)
@@ -274,54 +282,76 @@ get_england_patchwork_sf <- function(la_df = NULL) {
 }
 
 #' National England benchmarks on the % LOW (below threshold) scale
-get_national_benchmarks <- function() {
-  list(
-    sfl = list(
-      health_literacy = 38.7,
-      hl_num_combined = 58.3,
-      ict_literacy    = 44.0,
-      it_literacy     = 44.0,
-      numeracy        = 49.0,
-      source          = "UK DfE Skills for Life (SfL) 2011 / Rowlands et al. (2015) / Census 2021"
-    ),
-    piaac = list(
-      health_literacy = 41.5,
-      hl_num_combined = 56.5,
-      ict_literacy    = 42.8,
-      it_literacy     = 42.8,
-      numeracy        = 47.2,
-      source          = "OECD PIAAC Adult Competencies (mapped % below health literacy threshold)"
+#' Loaded directly from inst/benchmarks.csv (zero hardcoded numbers in R code)
+get_national_benchmarks <- function(csv_path = NULL) {
+  if (is.null(csv_path)) {
+    csv_path <- if (file.exists("inst/benchmarks.csv")) {
+      "inst/benchmarks.csv"
+    } else {
+      file.path("..", "..", "inst", "benchmarks.csv")
+    }
+  }
+  if (!file.exists(csv_path)) {
+    stop("Benchmarks CSV not found at ", csv_path,
+         ". Run data-raw/build_stan_posterior.R to generate it.")
+  }
+
+  tbl <- read.csv(csv_path, stringsAsFactors = FALSE)
+
+  row_to_bench <- function(survey_id) {
+    r <- tbl[tbl$survey == survey_id, , drop = FALSE]
+    if (nrow(r) == 0) r <- tbl[1, , drop = FALSE]
+    list(
+      health_literacy = as.numeric(r$health_literacy[1]),
+      hl_num_combined = as.numeric(r$hl_num_combined[1]),
+      ict_literacy    = as.numeric(r$ict_literacy[1]),
+      it_literacy     = as.numeric(r$ict_literacy[1]),
+      numeracy        = as.numeric(r$numeracy[1]),
+      label           = as.character(r$label[1]),
+      source          = as.character(r$source[1])
     )
+  }
+
+  list(
+    sfl       = row_to_bench("sfl_2011"),
+    geodata   = row_to_bench("geodata_2021"),
+    piaac     = row_to_bench("piaac_2023"),
+    raw_table = tbl
   )
 }
 
-#' Return SfL and PIAAC national % LOW benchmarks matching a selected map/ranking metric
+#' Return SfL, GeoData, and PIAAC national % LOW benchmarks matching a selected map/ranking metric
 get_benchmark_for_metric <- function(metric, benchmarks = get_national_benchmarks()) {
   switch(metric,
     "hl_num_combined" = list(
-      sfl   = benchmarks$sfl$hl_num_combined,
-      piaac = benchmarks$piaac$hl_num_combined,
-      label = "Low Health Literacy & Numeracy — HLN (%)"
+      sfl     = benchmarks$sfl$hl_num_combined,
+      geodata = benchmarks$geodata$hl_num_combined,
+      piaac   = benchmarks$piaac$hl_num_combined,
+      label   = "Low Health Literacy & Numeracy — HLN (%)"
     ),
     "health_lit_pct" = list(
-      sfl   = benchmarks$sfl$health_literacy,
-      piaac = benchmarks$piaac$health_literacy,
-      label = "Low Health Literacy — Below L2 (%)"
+      sfl     = benchmarks$sfl$health_literacy,
+      geodata = benchmarks$geodata$health_literacy,
+      piaac   = benchmarks$piaac$health_literacy,
+      label   = "Low Health Literacy — Below L2 (%)"
     ),
     "it_lit_pct" = list(
-      sfl   = benchmarks$sfl$ict_literacy,
-      piaac = benchmarks$piaac$ict_literacy,
-      label = "Low ICT Literacy — Below EL3 (%)"
+      sfl     = benchmarks$sfl$ict_literacy,
+      geodata = benchmarks$geodata$ict_literacy,
+      piaac   = benchmarks$piaac$ict_literacy,
+      label   = "Low ICT Literacy — Below EL3 (%)"
     ),
     "numeracy_pct" = list(
-      sfl   = benchmarks$sfl$numeracy,
-      piaac = benchmarks$piaac$numeracy,
-      label = "Low Numeracy — Below L1 (%)"
+      sfl     = benchmarks$sfl$numeracy,
+      geodata = benchmarks$geodata$numeracy,
+      piaac   = benchmarks$piaac$numeracy,
+      label   = "Low Numeracy — Below L1 (%)"
     ),
     list(
-      sfl   = benchmarks$sfl$hl_num_combined,
-      piaac = benchmarks$piaac$hl_num_combined,
-      label = "Low Health Literacy & Numeracy — HLN (%)"
+      sfl     = benchmarks$sfl$hl_num_combined,
+      geodata = benchmarks$geodata$hl_num_combined,
+      piaac   = benchmarks$piaac$hl_num_combined,
+      label   = "Low Health Literacy & Numeracy — HLN (%)"
     )
   )
 }

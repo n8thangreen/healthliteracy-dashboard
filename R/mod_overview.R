@@ -115,7 +115,7 @@ mod_overview_ui <- function(id) {
         card_body(
           fillable = FALSE,
           p(class = "small text-body-secondary mb-3",
-            "Run what-if policy simulations testing digital skills, health communication, ESOL, and community outreach initiatives on a logit ATE scale."),
+            "Run counterfactual policy simulations (qualification uplift, ESOL, skills progression, housing/IMD) directly across 250 real Bayesian Stan posterior draws with 95% credible intervals."),
           actionButton(
             ns("go_simulator"), "Simulate Interventions",
             icon  = bs_icon("arrow-right"),
@@ -174,16 +174,20 @@ mod_overview_server <- function(id, benchmarks, parent_session, nav_id = "main_n
     output$benchmarks_chart <- renderPlotly({
       dims <- c("Low HLN\n(Combined)", "Low Literacy\n(L2)", "Low Numeracy\n(L1)", "Low ICT\n(EL3)")
       df <- data.frame(
-        Dimension = factor(rep(dims, 2), levels = dims),
+        Dimension = factor(rep(dims, 3), levels = dims),
         Survey = factor(
-          rep(c("SfL 2011 / Rowlands", "PIAAC (Mapped)"), each = 4),
-          levels = c("SfL 2011 / Rowlands", "PIAAC (Mapped)")
+          rep(c("SfL 2011 (Weighted)", "GeoData England Mean", "PIAAC (Mapped)"), each = 4),
+          levels = c("SfL 2011 (Weighted)", "GeoData England Mean", "PIAAC (Mapped)")
         ),
         Prevalence = c(
           benchmarks$sfl$hl_num_combined,
           benchmarks$sfl$health_literacy,
           benchmarks$sfl$numeracy,
           benchmarks$sfl$ict_literacy,
+          benchmarks$geodata$hl_num_combined,
+          benchmarks$geodata$health_literacy,
+          benchmarks$geodata$numeracy,
+          benchmarks$geodata$ict_literacy,
           benchmarks$piaac$hl_num_combined,
           benchmarks$piaac$health_literacy,
           benchmarks$piaac$numeracy,
@@ -197,8 +201,12 @@ mod_overview_server <- function(id, benchmarks, parent_session, nav_id = "main_n
         fill = Survey,
         text = paste0(Survey, " — ", gsub("\n", " ", Dimension), ": ", Prevalence, "%")
       )) +
-        geom_col(position = position_dodge(width = 0.72), width = 0.65) +
-        scale_fill_manual(values = c("SfL 2011 / Rowlands" = KE_PALETTE$primary, "PIAAC (Mapped)" = KE_PALETTE$info)) +
+        geom_col(position = position_dodge(width = 0.78), width = 0.70) +
+        scale_fill_manual(values = c(
+          "SfL 2011 (Weighted)"  = KE_PALETTE$primary,
+          "GeoData England Mean" = KE_PALETTE$success,
+          "PIAAC (Mapped)"       = KE_PALETTE$info
+        )) +
         ylim(0, 100) +
         labs(title = "National % Low Health Literacy Benchmarks (Lower = Better)", x = NULL, y = "% Below Threshold") +
         theme_ke(base_size = 10)

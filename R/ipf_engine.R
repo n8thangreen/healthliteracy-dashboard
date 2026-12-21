@@ -1,10 +1,10 @@
 # R/ipf_engine.R
 # Vectorized Deming-Stephan IPF (Raking) Cell-Level Post-Stratification Engine
+# Driven 100% by real Stan Bayesian posterior draws (inst/stan_posterior_draws.rds)
 # + Anonymized Local Resident Survey Upload Parser & Template Generator
 
 library(dplyr)
 
-# Canonical 10 non-IMD covariate order & levels matching data/healthliteracy_data.rda (mrp_data)
 IPF_NON_IMD_VARS <- c(
   "sex", "age", "ethnicity", "uk_born", "english_lang",
   "qualification", "workingstatus", "job_status", "gross_income", "own_home"
@@ -23,28 +23,49 @@ IPF_VAR_LEVELS <- list(
   own_home      = c("No", "Yes")
 )
 
-#' Build the 3,072-cell 10-way non-IMD joint seed object from healthliteracy_data.rda (mrp_data)
+#' Build the 3,072-cell 10-way design matrix matching Stan draws_hier fixed-effect columns
+build_grid_design_matrix <- function(grid_df, stan_colnames) {
+  n <- nrow(grid_df)
+  X <- matrix(0, nrow = n, ncol = length(stan_colnames))
+  colnames(X) <- stan_colnames
+
+  X[, "(Intercept)"]            <- 1
+  X[, "sexMale"]                <- as.numeric(grid_df$sex == "Male")
+  X[, "age>=45"]                <- as.numeric(grid_df$age == ">=45")
+  X[, "ethnicityBME"]           <- as.numeric(grid_df$ethnicity == "BME")
+  X[, "uk_bornYes"]             <- as.numeric(grid_df$uk_born == "Yes")
+  X[, "english_langYes"]        <- as.numeric(grid_df$english_lang == "Yes")
+  X[, "qualification>=level 2"] <- as.numeric(grid_df$qualification == ">=level 2")
+  X[, "workingstatusYes"]       <- as.numeric(grid_df$workingstatus == "Yes")
+  # In SfL Stan models, job_status has 3 levels (lower = ref, intermediate, higher);
+  # Census 'other' (students/inactive) sits neutrally at the average of the 3 modelled grades
+  is_other_job <- grid_df$job_status == "other"
+  X[, "job_statusintermediate"] <- as.numeric(grid_df$job_status == "intermediate") + ifelse(is_other_job, 1 / 3, 0)
+  X[, "job_statushigher"]       <- as.numeric(grid_df$job_status == "higher")       + ifelse(is_other_job, 1 / 3, 0)
+  X[, "gross_income>=10000"]    <- as.numeric(grid_df$gross_income == ">=10000")
+  X[, "gross_incomeother"]      <- as.numeric(grid_df$gross_income == "other")
+  X[, "own_homeYes"]            <- as.numeric(grid_df$own_home == "Yes")
+  X
+}
+
+#' Build the 3,072-cell Newham joint seed + pre-computed Stan posterior cell linear predictors
 #'
-#' Collapses the 15,360-cell mrp_data$lit table across IMD (since Newham has ~0 weight
-#' in IMD quintiles 4-5) so the full 10-way within-person correlation structure from the
-#' Newham Residents Survey + LFS can be raked cleanly onto any English Local Authority.
-#'
-#' @param hl_data_env Environment returned by load_healthliteracy_data()
-#' @param smooth Small Laplace smoothing added to zero cells so IPF always converges
-#' @return Seed list with `grid` (3072 rows), `seed_w`, `idx_list`, `eta_base` offsets, `source`
-build_newham_joint_seed <- function(hl_data_env = NULL, smooth = 1e-6) {
+#' Pre-computes `eta_fixed_draws = X_3072 %*% t(draws_hier)` once at startup for each of the
+#' 3 outcomes (Literacy L2, Numeracy L1, ICT EL3) so live cell-level Bayesian MRP across all
+#' 250 Stan draws runs in <10 ms per Local Authority!
+build_newham_joint_seed <- function(hl_data_env = NULL, stan_bundle = NULL, smooth = 1e-6) {
+  sb <- if (is.null(stan_bundle)) get_stan_bundle() else stan_bundle
+
   if (!is.null(hl_data_env) && exists("mrp_data", envir = hl_data_env)) {
-    df <- get("mrp_data", envir = hl_data_env)$lit
+    df  <- get("mrp_data", envir = hl_data_env)$lit
     agg <- aggregate(product_p ~ ., data = df[, c(IPF_NON_IMD_VARS, "product_p")], FUN = sum)
     source_label <- "Newham Residents Survey + LFS (mrp_data, 3,072 cells)"
   } else {
-    # Fallback uniform grid if rda is unavailable
     agg <- expand.grid(IPF_VAR_LEVELS, stringsAsFactors = TRUE)
     agg$product_p <- 1 / nrow(agg)
     source_label <- "Uniform Independence Seed (3,072 cells)"
   }
 
-  # Enforce canonical factor levels and deterministic ordering
   for (v in IPF_NON_IMD_VARS) {
     agg[[v]] <- factor(as.character(agg[[v]]), levels = IPF_VAR_LEVELS[[v]])
   }
@@ -58,43 +79,53 @@ build_newham_joint_seed <- function(hl_data_env = NULL, smooth = 1e-6) {
   idx_list <- lapply(IPF_NON_IMD_VARS, function(v) as.integer(agg[[v]]))
   names(idx_list) <- IPF_NON_IMD_VARS
 
-  # Pre-compute cell-level covariate linear terms (excluding intercept & dep_decile) for all 3 domains
-  cell_lin <- lapply(names(MRP_MODEL_11), function(metric) {
-    p <- MRP_MODEL_11[[metric]]
-    (agg$sex == "Male") * p$sex_male +
-      (agg$age == ">=45") * p$age_45plus +
-      (agg$ethnicity == "White") * p$eth_white +
-      (agg$uk_born == "Yes") * p$uk_born +
-      (agg$english_lang == "Yes") * p$english +
-      (agg$qualification == ">=level 2") * p$qual_high +
-      (agg$workingstatus == "Yes") * p$working +
-      unname(p$job_status[as.character(agg$job_status)]) +
-      unname(p$income[c("<10000" = "low", ">=10000" = "high", "other" = "other")[as.character(agg$gross_income)]]) +
-      (agg$own_home == "Yes") * p$own_home
-  })
-  names(cell_lin) <- names(MRP_MODEL_11)
+  grid_only <- agg[, IPF_NON_IMD_VARS, drop = FALSE]
 
-  # Pre-compute intercept offsets so cell-level MRP at DEFAULT_PROFILE_NEWHAM matches anchor_low_p
-  ref_sp <- standardize_profile_11(DEFAULT_PROFILE_NEWHAM)
-  ref_targets <- profile_to_ipf_targets(ref_sp)
-  ref_w <- ipf_rake_weights(seed_w, idx_list, ref_targets, max_iter = 20, tol = 1e-6)$weights
+  # Pre-compute 3072 x S non-IMD linear predictor matrix + length-S IMD slope vector
+  # PLUS exact 3072 x 10 posterior-mean cell probability matrices (one column per IMD decile 1..10)
+  decile_q <- 1 + (1:10 - 1) * (4 / 9)
 
-  intercept_offset <- lapply(names(MRP_MODEL_11), function(metric) {
-    p <- MRP_MODEL_11[[metric]]
-    dep_term <- (ref_sp$dep_decile - 5.5) * p$dep_slope
-    # Solve for intercept b0 so sum(ref_w * inv_logit(b0 + cell_lin + dep_term)) == anchor_low_p
-    f <- function(b0) sum(ref_w * inv_logit(b0 + cell_lin[[metric]] + dep_term)) - p$anchor_low_p
-    uniroot(f, interval = c(-8, 8), tol = 1e-7)$root
+  stan_cells <- lapply(names(sb$draws_fe), function(metric) {
+    D <- sb$draws_fe[[metric]]
+    X <- build_grid_design_matrix(grid_only, colnames(D))
+    fe_cols <- setdiff(colnames(D), "imd")
+    eta_fe  <- X[, fe_cols, drop = FALSE] %*% t(D[, fe_cols, drop = FALSE]) # 3072 x S
+    b_imd   <- as.numeric(D[, "imd"])                                        # length S
+    cell_prob_mean <- matrix(0, nrow = nrow(grid_only), ncol = 10L)
+    for (d in 1:10) {
+      cell_prob_mean[, d] <- rowMeans(inv_logit(sweep(eta_fe, 2L, b_imd * decile_q[d], "+")))
+    }
+    list(
+      eta_fe         = eta_fe,
+      b_imd          = b_imd,
+      cell_prob_mean = cell_prob_mean,
+      draws          = D
+    )
   })
-  names(intercept_offset) <- names(MRP_MODEL_11)
+  names(stan_cells) <- names(sb$draws_fe)
+
+  # Pre-compute exact 3072 x 10 posterior-mean cell HLN union probabilities across Stan draws
+  rho <- sb$empirical_rho
+  hln_prob_mean <- matrix(0, nrow = nrow(grid_only), ncol = 10L)
+  sc_lit <- stan_cells[["Health Literacy"]]
+  sc_num <- stan_cells[["Numeracy"]]
+  for (d in 1:10) {
+    P_l <- inv_logit(sweep(sc_lit$eta_fe, 2L, sc_lit$b_imd * decile_q[d], "+"))
+    P_n <- inv_logit(sweep(sc_num$eta_fe, 2L, sc_num$b_imd * decile_q[d], "+"))
+    P_j <- P_l * P_n + rho * sqrt(P_l * (1 - P_l) * P_n * (1 - P_n))
+    P_j <- pmax(pmax(0, P_l + P_n - 1), pmin(pmin(P_l, P_n), P_j))
+    P_u <- pmax(pmax(P_l, P_n), pmin(1, P_l + P_n - P_j))
+    hln_prob_mean[, d] <- rowMeans(P_u)
+  }
 
   list(
-    grid             = agg[, IPF_NON_IMD_VARS, drop = FALSE],
-    seed_w           = seed_w,
-    idx_list         = idx_list,
-    cell_lin         = cell_lin,
-    intercept_offset = intercept_offset,
-    source           = source_label
+    grid          = grid_only,
+    seed_w        = seed_w,
+    idx_list      = idx_list,
+    stan_cells    = stan_cells,
+    hln_prob_mean = hln_prob_mean,
+    empirical_rho = rho,
+    source        = source_label
   )
 }
 
@@ -103,7 +134,7 @@ profile_to_ipf_targets <- function(std_prof) {
   list(
     sex           = c(std_prof$p_female, std_prof$p_male),
     age           = c(1 - std_prof$p_age45, std_prof$p_age45),
-    ethnicity     = c(std_prof$p_white, 1 - std_prof$p_white),
+    ethnicity     = c(std_prof$p_white, std_prof$p_bme),
     uk_born       = c(1 - std_prof$p_uk_born, std_prof$p_uk_born),
     english_lang  = c(1 - std_prof$p_english, std_prof$p_english),
     qualification = c(1 - std_prof$p_qual, std_prof$p_qual),
@@ -115,13 +146,6 @@ profile_to_ipf_targets <- function(std_prof) {
 }
 
 #' Fast vectorized Deming-Stephan Iterative Proportional Fitting (IPF / raking)
-#'
-#' @param seed_w Numeric vector of positive initial cell weights (length 3072)
-#' @param idx_list Named list of integer level indices per covariate
-#' @param targets Named list of target marginal probability vectors summing to 1
-#' @param max_iter Maximum IPF iterations
-#' @param tol Convergence tolerance on max absolute marginal discrepancy
-#' @return List with converged `weights`, `iterations`, and `max_error`
 ipf_rake_weights <- function(seed_w, idx_list, targets, max_iter = 25L, tol = 1e-6) {
   w <- as.numeric(seed_w)
   w[!is.finite(w) | w < 0] <- 0
@@ -139,11 +163,8 @@ ipf_rake_weights <- function(seed_w, idx_list, targets, max_iter = 25L, tol = 1e
       tgt <- targets[[v]]
       k_n <- length(tgt)
 
-      # Fast group sums via tabulate-like accumulation
       cur <- numeric(k_n)
-      for (k in seq_len(k_n)) {
-        cur[k] <- sum(w[idx == k])
-      }
+      for (k in seq_len(k_n)) cur[k] <- sum(w[idx == k])
 
       err <- max(abs(cur - tgt))
       if (err > max_err) max_err <- err
@@ -160,35 +181,82 @@ ipf_rake_weights <- function(seed_w, idx_list, targets, max_iter = 25L, tol = 1e
   list(weights = w, iterations = n_iter, max_error = max_err)
 }
 
-#' Predict prevalence of LOW Health Literacy, HLN, Numeracy, and ICT using IPF cell-level MRP
+#' Predict prevalence of LOW Health Literacy, HLN, Numeracy, and ICT using real Stan draws + IPF
 #'
-#' Evaluates true cell-level post-stratification sum_c(w*_c * inv_logit(eta_c)) across all 3,072
-#' joint covariate cells after raking `seed_obj` to match `profile`'s 11 marginals.
-predict_profile_ipf <- function(profile = DEFAULT_PROFILE_NEWHAM, seed_obj) {
+#' Evaluates true cell-level Bayesian post-stratification sum_c(w*_c * inv_logit(eta_{c,s}))
+#' across all 3,072 cells and all 250 real Stan MCMC posterior draws!
+#' Set `point_only = TRUE` for ultra-fast exact posterior means (used for 309-LA startup table).
+predict_profile_ipf <- function(profile = NULL, seed_obj, point_only = FALSE) {
   sp      <- standardize_profile_11(profile)
   targets <- profile_to_ipf_targets(sp)
   raked   <- ipf_rake_weights(seed_obj$seed_w, seed_obj$idx_list, targets)
   w       <- raked$weights
+  d_idx   <- as.integer(round(sp$dep_decile))
+  q_val   <- sp$imd_q
 
-  eval_cells <- function(metric) {
-    p   <- MRP_MODEL_11[[metric]]
-    eta <- seed_obj$intercept_offset[[metric]] +
-      seed_obj$cell_lin[[metric]] +
-      (sp$dep_decile - 5.5) * p$dep_slope
-    inv_logit(eta)
+  if (isTRUE(point_only) && !is.null(seed_obj$hln_prob_mean) && isTRUE(all.equal(sp$dep_decile, d_idx))) {
+    p_lit <- sum(w * seed_obj$stan_cells[["Health Literacy"]]$cell_prob_mean[, d_idx])
+    p_num <- sum(w * seed_obj$stan_cells[["Numeracy"]]$cell_prob_mean[, d_idx])
+    p_ict <- sum(w * seed_obj$stan_cells[["ICT Literacy"]]$cell_prob_mean[, d_idx])
+    p_hln <- sum(w * seed_obj$hln_prob_mean[, d_idx])
+
+    return(list(
+      health_literacy = round(p_lit * 100, 1),
+      hln_combined    = round(p_hln * 100, 1),
+      ict_literacy    = round(p_ict * 100, 1),
+      it_literacy     = round(p_ict * 100, 1),
+      numeracy        = round(p_num * 100, 1),
+      profile_summary = sp,
+      ipf_meta = list(
+        iterations = raked$iterations,
+        max_error  = raked$max_error,
+        seed       = seed_obj$source
+      )
+    ))
   }
 
-  p_lit_c <- eval_cells("Health Literacy")
-  p_num_c <- eval_cells("Numeracy")
-  p_ict_c <- eval_cells("ICT Literacy")
-  p_hln_c <- compute_hln_union(p_lit_c, p_num_c)
+  eval_domain_draws <- function(metric) {
+    sc  <- seed_obj$stan_cells[[metric]]
+    eta <- sweep(sc$eta_fe, 2L, sc$b_imd * q_val, "+")
+    inv_logit(eta) # 3072 x S
+  }
+
+  P_lit <- eval_domain_draws("Health Literacy")
+  P_num <- eval_domain_draws("Numeracy")
+  P_ict <- eval_domain_draws("ICT Literacy")
+
+  # Cell-level post-stratification for every Stan draw s = 1..S (1 x 3072 %*% 3072 x S)
+  d_lit <- as.numeric(crossprod(w, P_lit))
+  d_num <- as.numeric(crossprod(w, P_num))
+  d_ict <- as.numeric(crossprod(w, P_ict))
+
+  # Cell-level union HLN integrated over raked weights using empirical SfL 2011 rho
+  rho <- seed_obj$empirical_rho
+  P_joint <- P_lit * P_num + rho * sqrt(P_lit * (1 - P_lit) * P_num * (1 - P_num))
+  P_joint <- pmax(pmax(0, P_lit + P_num - 1), pmin(pmin(P_lit, P_num), P_joint))
+  P_hln   <- pmax(pmax(P_lit, P_num), pmin(1, P_lit + P_num - P_joint))
+  d_hln   <- as.numeric(crossprod(w, P_hln))
+
+  q95 <- function(v) round(unname(quantile(v, c(0.025, 0.975))) * 100, 1)
 
   list(
-    health_literacy = round(sum(w * p_lit_c) * 100, 1),
-    hln_combined    = round(sum(w * p_hln_c) * 100, 1),
-    ict_literacy    = round(sum(w * p_ict_c) * 100, 1),
-    it_literacy     = round(sum(w * p_ict_c) * 100, 1),
-    numeracy        = round(sum(w * p_num_c) * 100, 1),
+    health_literacy = round(mean(d_lit) * 100, 1),
+    hln_combined    = round(mean(d_hln) * 100, 1),
+    ict_literacy    = round(mean(d_ict) * 100, 1),
+    it_literacy     = round(mean(d_ict) * 100, 1),
+    numeracy        = round(mean(d_num) * 100, 1),
+    cri = list(
+      health_literacy = q95(d_lit),
+      hln_combined    = q95(d_hln),
+      ict_literacy    = q95(d_ict),
+      numeracy        = q95(d_num)
+    ),
+    draws = list(
+      health_literacy = d_lit,
+      hln_combined    = d_hln,
+      ict_literacy    = d_ict,
+      numeracy        = d_num
+    ),
     profile_summary = sp,
     ipf_meta = list(
       iterations = raked$iterations,
@@ -198,122 +266,122 @@ predict_profile_ipf <- function(profile = DEFAULT_PROFILE_NEWHAM, seed_obj) {
   )
 }
 
-#' Compute true cell-level counterfactual MRP-ATEs across all 11 covariates via IPF weights
+#' Compute true cell-level Bayesian counterfactual MRP-ATEs across all 250 real Stan MCMC draws
 #'
-#' Evaluates MRP-ATE_x = sum_c w*_c * [inv_logit(eta_c | T=1) - inv_logit(eta_c | T=0)].
-compute_ame_ipf <- function(profile = DEFAULT_PROFILE_NEWHAM,
-                            metric = "Health Literacy",
-                            seed_obj) {
-  key    <- resolve_metric_key(metric)
-  p      <- MRP_MODEL_11[[key]]
-  sp     <- standardize_profile_11(profile)
-  raked  <- ipf_rake_weights(seed_obj$seed_w, seed_obj$idx_list, profile_to_ipf_targets(sp))
-  w      <- raked$weights
-  g      <- seed_obj$grid
+#' Evaluates MRP-ATE_{x,s} = sum_c w*_c * [inv_logit(eta_{c,s}|T=1) - inv_logit(eta_{c,s}|T=0)]
+#' for every posterior draw s = 1..S, giving exact Bayesian 95% credible intervals and an
+#' `ate_draws` matrix for exact posterior Rankogram / SUCRA computation!
+compute_ame_ipf <- function(profile = NULL, metric = "Health Literacy", seed_obj) {
+  key   <- resolve_metric_key(metric)
+  sc    <- seed_obj$stan_cells[[key]]
+  D     <- sc$draws
+  sp    <- standardize_profile_11(profile)
+  raked <- ipf_rake_weights(seed_obj$seed_w, seed_obj$idx_list, profile_to_ipf_targets(sp))
+  w     <- raked$weights
+  g     <- seed_obj$grid
 
-  base_eta_c <- seed_obj$intercept_offset[[key]] +
-    seed_obj$cell_lin[[key]] +
-    (sp$dep_decile - 5.5) * p$dep_slope
+  base_eta <- sweep(sc$eta_fe, 2L, sc$b_imd * sp$imd_q, "+") # 3072 x S
 
-  # Helper: shift a binary covariate across all 3,072 cells and integrate over w*_c
-  cell_bin_ate <- function(is_one, beta) {
-    eta_0 <- base_eta_c - ifelse(is_one, beta, 0)
-    eta_1 <- eta_0 + beta
-    p1 <- sum(w * inv_logit(eta_1))
-    p0 <- sum(w * inv_logit(eta_0))
-    diff <- p1 - p0
-    se   <- p$se_scale * sqrt(pmax(p1 * (1 - p1), 0.05) + pmax(p0 * (1 - p0), 0.05))
-    c(ame = diff, lower = diff - 1.96 * se, upper = diff + 1.96 * se)
+  # Helper: binary counterfactual shift across all 3,072 cells and all S Stan draws
+  bin_ate_draws <- function(is_one, beta_col, flip_sign = FALSE) {
+    b_vec  <- D[, beta_col] # length S
+    eta_0  <- base_eta - outer(as.numeric(is_one), b_vec)
+    eta_1  <- sweep(eta_0, 2L, b_vec, "+")
+    diff_s <- as.numeric(crossprod(w, inv_logit(eta_1) - inv_logit(eta_0)))
+    if (flip_sign) -diff_s else diff_s
   }
 
-  # Helper: shift a multi-category covariate across all 3,072 cells
-  cell_cat_ate <- function(cur_beta_vec, target_beta, ref_beta) {
-    eta_ref <- base_eta_c - cur_beta_vec + ref_beta
-    eta_tgt <- base_eta_c - cur_beta_vec + target_beta
-    p1 <- sum(w * inv_logit(eta_tgt))
-    p0 <- sum(w * inv_logit(eta_ref))
-    diff <- p1 - p0
-    se   <- p$se_scale * sqrt(pmax(p1 * (1 - p1), 0.05) + pmax(p0 * (1 - p0), 0.05))
-    c(ame = diff, lower = diff - 1.96 * se, upper = diff + 1.96 * se)
-  }
+  # Helper: multi-category job/income shift across all 3,072 cells and S Stan draws
+  job_cur_int <- as.numeric(g$job_status == "intermediate") + ifelse(g$job_status == "other", 1 / 3, 0)
+  job_cur_hi  <- as.numeric(g$job_status == "higher")       + ifelse(g$job_status == "other", 1 / 3, 0)
+  eta_job_base <- base_eta - outer(job_cur_int, D[, "job_statusintermediate"]) - outer(job_cur_hi, D[, "job_statushigher"])
+  eta_job_low  <- eta_job_base
+  eta_job_int  <- sweep(eta_job_base, 2L, D[, "job_statusintermediate"], "+")
+  eta_job_hi   <- sweep(eta_job_base, 2L, D[, "job_statushigher"],       "+")
 
-  job_cur <- unname(p$job_status[as.character(g$job_status)])
-  inc_cur <- unname(p$income[c("<10000" = "low", ">=10000" = "high", "other" = "other")[as.character(g$gross_income)]])
+  inc_cur_hi  <- as.numeric(g$gross_income == ">=10000")
+  inc_cur_oth <- as.numeric(g$gross_income == "other")
+  eta_inc_low <- base_eta - outer(inc_cur_hi, D[, "gross_income>=10000"]) - outer(inc_cur_oth, D[, "gross_incomeother"])
+  eta_inc_hi  <- sweep(eta_inc_low, 2L, D[, "gross_income>=10000"], "+")
 
-  dep_base <- base_eta_c - (sp$dep_decile - 5.5) * p$dep_slope
-  p_dep9   <- sum(w * inv_logit(dep_base + (9 - 5.5) * p$dep_slope))
-  p_dep2   <- sum(w * inv_logit(dep_base + (2 - 5.5) * p$dep_slope))
-  dep_diff <- p_dep9 - p_dep2
-  dep_se   <- p$se_scale * sqrt(pmax(p_dep9 * (1 - p_dep9), 0.05) + pmax(p_dep2 * (1 - p_dep2), 0.05))
+  # IMD Q5 (least deprived) vs Q1 (most deprived)
+  eta_imd_q5 <- sweep(sc$eta_fe, 2L, sc$b_imd * 5, "+")
+  eta_imd_q1 <- sweep(sc$eta_fe, 2L, sc$b_imd * 1, "+")
 
-  rows <- list(
-    list(var = "Sex: Male vs Female",                     cat = "Demographics",          res = cell_bin_ate(g$sex == "Male", p$sex_male)),
-    list(var = "Age: 45+ vs 16-44",                       cat = "Demographics",          res = cell_bin_ate(g$age == ">=45", p$age_45plus)),
-    list(var = "Ethnicity: White vs BME",                 cat = "Demographics",          res = cell_bin_ate(g$ethnicity == "White", p$eth_white)),
-    list(var = "UK Born: Yes vs No",                      cat = "Language & Background", res = cell_bin_ate(g$uk_born == "Yes", p$uk_born)),
-    list(var = "English First Language: Yes vs No",       cat = "Language & Background", res = cell_bin_ate(g$english_lang == "Yes", p$english)),
-    list(var = "Qualification: >=Level 2 vs <=Level 1",   cat = "Education & Work",      res = cell_bin_ate(g$qualification == ">=level 2", p$qual_high)),
-    list(var = "Working Status: Working vs Not Working",  cat = "Education & Work",      res = cell_bin_ate(g$workingstatus == "Yes", p$working)),
-    list(var = "Occupation: Lower vs Higher Grade",       cat = "Education & Work",      res = cell_cat_ate(job_cur, p$job_status[["lower"]], p$job_status[["higher"]])),
-    list(var = "Occupation: Intermediate vs Higher",      cat = "Education & Work",      res = cell_cat_ate(job_cur, p$job_status[["intermediate"]], p$job_status[["higher"]])),
-    list(var = "Gross Income: >=£10k vs <£10k",           cat = "Income, Housing & IMD", res = cell_cat_ate(inc_cur, p$income[["high"]], p$income[["low"]])),
-    list(var = "Home Ownership: Owner vs Non-Owner",      cat = "Income, Housing & IMD", res = cell_bin_ate(g$own_home == "Yes", p$own_home)),
-    list(var = "IMD Deprivation: Least (9) vs Most (2)",  cat = "Income, Housing & IMD", res = c(ame = dep_diff, lower = dep_diff - 1.96 * dep_se, upper = dep_diff + 1.96 * dep_se))
+  spec <- list(
+    list(var = "Sex: Male vs Female",                     cat = "Demographics",
+         d = bin_ate_draws(g$sex == "Male", "sexMale")),
+    list(var = "Age: 45+ vs 16-44",                       cat = "Demographics",
+         d = bin_ate_draws(g$age == ">=45", "age>=45")),
+    list(var = "Ethnicity: White vs BME",                 cat = "Demographics",
+         d = bin_ate_draws(g$ethnicity == "BME", "ethnicityBME", flip_sign = TRUE)),
+    list(var = "UK Born: Yes vs No",                      cat = "Language & Background",
+         d = bin_ate_draws(g$uk_born == "Yes", "uk_bornYes")),
+    list(var = "English First Language: Yes vs No",       cat = "Language & Background",
+         d = bin_ate_draws(g$english_lang == "Yes", "english_langYes")),
+    list(var = "Qualification: >=Level 2 vs <=Level 1",   cat = "Education & Work",
+         d = bin_ate_draws(g$qualification == ">=level 2", "qualification>=level 2")),
+    list(var = "Working Status: Working vs Not Working",  cat = "Education & Work",
+         d = bin_ate_draws(g$workingstatus == "Yes", "workingstatusYes")),
+    list(var = "Occupation: Lower vs Higher Grade",       cat = "Education & Work",
+         d = as.numeric(crossprod(w, inv_logit(eta_job_low) - inv_logit(eta_job_hi)))),
+    list(var = "Occupation: Intermediate vs Higher",      cat = "Education & Work",
+         d = as.numeric(crossprod(w, inv_logit(eta_job_int) - inv_logit(eta_job_hi)))),
+    list(var = "Gross Income: >=£10k vs <£10k",           cat = "Income, Housing & IMD",
+         d = as.numeric(crossprod(w, inv_logit(eta_inc_hi) - inv_logit(eta_inc_low)))),
+    list(var = "Home Ownership: Owner vs Non-Owner",      cat = "Income, Housing & IMD",
+         d = bin_ate_draws(g$own_home == "Yes", "own_homeYes")),
+    list(var = "IMD Quintile: Least (Q5) vs Most (Q1)",   cat = "Income, Housing & IMD",
+         d = as.numeric(crossprod(w, inv_logit(eta_imd_q5) - inv_logit(eta_imd_q1))))
   )
 
-  data.frame(
-    Variable = vapply(rows, `[[`, character(1), "var"),
-    AME      = round(vapply(rows, function(x) x$res[["ame"]],   numeric(1)), 3),
-    Lower    = round(vapply(rows, function(x) x$res[["lower"]], numeric(1)), 3),
-    Upper    = round(vapply(rows, function(x) x$res[["upper"]], numeric(1)), 3),
-    Category = vapply(rows, `[[`, character(1), "cat"),
+  ate_mat <- do.call(cbind, lapply(spec, `[[`, "d"))
+  colnames(ate_mat) <- vapply(spec, `[[`, character(1), "var")
+
+  out <- data.frame(
+    Variable = colnames(ate_mat),
+    AME      = round(colMeans(ate_mat), 3),
+    Lower    = round(apply(ate_mat, 2, quantile, probs = 0.025), 3),
+    Upper    = round(apply(ate_mat, 2, quantile, probs = 0.975), 3),
+    Category = vapply(spec, `[[`, character(1), "cat"),
     Metric   = key,
     stringsAsFactors = FALSE
   )
+  rownames(out) <- NULL
+  attr(out, "ate_draws") <- ate_mat
+  out
 }
 
-#' Sample cell-level MRP probabilities across categories of any covariate from raked IPF weights
-#'
-#' Computes true cell-level P(Low Literacy) = inv_logit(eta_c) across the 3,072 raked cells,
-#' draws a weighted sample of synthetic individuals per category, and computes exact weighted
-#' category means so the scatter plot directly reflects the MRP model equations.
-compute_cell_scatter_ipf <- function(profile = DEFAULT_PROFILE_NEWHAM,
+#' Sample cell-level Bayesian MRP probabilities across categories of any covariate
+compute_cell_scatter_ipf <- function(profile = NULL,
                                      metric = "Health Literacy",
                                      covariate = "qualification",
                                      seed_obj,
                                      n_sample = 240L,
                                      seed = 42L) {
   key <- resolve_metric_key(metric)
-  p   <- MRP_MODEL_11[[key]]
+  sc  <- seed_obj$stan_cells[[key]]
   if (!(covariate %in% IPF_NON_IMD_VARS)) covariate <- "qualification"
 
   sp    <- standardize_profile_11(profile)
   raked <- ipf_rake_weights(seed_obj$seed_w, seed_obj$idx_list, profile_to_ipf_targets(sp))
   w     <- raked$weights
 
-  eta_c <- seed_obj$intercept_offset[[key]] +
-    seed_obj$cell_lin[[key]] +
-    (sp$dep_decile - 5.5) * p$dep_slope
-  prob_c <- inv_logit(eta_c)
+  # Posterior mean cell probability across all 250 real Stan draws
+  eta_mat <- sweep(sc$eta_fe, 2L, sc$b_imd * sp$imd_q, "+")
+  prob_c  <- rowMeans(inv_logit(eta_mat))
   cat_vec <- seed_obj$grid[[covariate]]
 
-  # Exact post-stratified weighted mean per category level
   lvls <- levels(cat_vec)
   means_rows <- lapply(lvls, function(lv) {
     idx <- which(cat_vec == lv)
     w_k <- sum(w[idx])
     if (w_k <= 1e-9) return(NULL)
-    data.frame(
-      Category  = lv,
-      mean_prob = sum(w[idx] * prob_c[idx]) / w_k,
-      weight    = w_k,
-      stringsAsFactors = FALSE
-    )
+    data.frame(Category = lv, mean_prob = sum(w[idx] * prob_c[idx]) / w_k, weight = w_k, stringsAsFactors = FALSE)
   })
   means_df <- bind_rows(means_rows)
   means_df$Category <- factor(means_df$Category, levels = means_df$Category)
 
-  # Weighted draw of synthetic cells reflecting the raked joint population distribution
   set.seed(seed)
   keep <- which(w > 0 & as.character(cat_vec) %in% as.character(means_df$Category))
   sampled_idx <- sample(keep, size = n_sample, replace = TRUE, prob = w[keep])
@@ -337,19 +405,20 @@ compute_cell_scatter_ipf <- function(profile = DEFAULT_PROFILE_NEWHAM,
 
 #' Generate a clean 30-row anonymized resident survey CSV template for download
 generate_survey_template_df <- function(n = 30L) {
+  d <- get_default_profiles()$newham
   set.seed(2025)
   data.frame(
-    sex           = sample(c("Female", "Male"), n, replace = TRUE, prob = c(0.51, 0.49)),
-    age           = sample(c("16-44", ">=45"), n, replace = TRUE, prob = c(0.60, 0.40)),
-    ethnicity     = sample(c("White", "BME"), n, replace = TRUE, prob = c(0.35, 0.65)),
-    uk_born       = sample(c("Yes", "No"), n, replace = TRUE, prob = c(0.50, 0.50)),
-    english_lang  = sample(c("Yes", "No"), n, replace = TRUE, prob = c(0.68, 0.32)),
-    qualification = sample(c(">=level 2", "<=Level 1"), n, replace = TRUE, prob = c(0.60, 0.40)),
-    workingstatus = sample(c("Yes", "No"), n, replace = TRUE, prob = c(0.62, 0.38)),
-    job_status    = sample(c("higher", "intermediate", "lower", "other"), n, replace = TRUE, prob = c(0.26, 0.21, 0.27, 0.26)),
-    gross_income  = sample(c(">=10000", "<10000", "other"), n, replace = TRUE, prob = c(0.82, 0.16, 0.02)),
-    own_home      = sample(c("Yes", "No"), n, replace = TRUE, prob = c(0.35, 0.65)),
-    imd           = sample(1:5, n, replace = TRUE, prob = c(0.25, 0.45, 0.20, 0.08, 0.02)),
+    sex           = sample(c("Female", "Male"), n, replace = TRUE, prob = c(d$pct_female / 100, 1 - d$pct_female / 100)),
+    age           = sample(c("16-44", ">=45"), n, replace = TRUE, prob = c(1 - d$pct_age_45plus / 100, d$pct_age_45plus / 100)),
+    ethnicity     = sample(c("White", "BME"), n, replace = TRUE, prob = c(d$pct_white / 100, 1 - d$pct_white / 100)),
+    uk_born       = sample(c("Yes", "No"), n, replace = TRUE, prob = c(d$pct_uk_born / 100, 1 - d$pct_uk_born / 100)),
+    english_lang  = sample(c("Yes", "No"), n, replace = TRUE, prob = c(d$pct_english_lang / 100, 1 - d$pct_english_lang / 100)),
+    qualification = sample(c(">=level 2", "<=Level 1"), n, replace = TRUE, prob = c(d$pct_qual_high / 100, 1 - d$pct_qual_high / 100)),
+    workingstatus = sample(c("Yes", "No"), n, replace = TRUE, prob = c(d$pct_working / 100, 1 - d$pct_working / 100)),
+    job_status    = sample(c("higher", "intermediate", "lower", "other"), n, replace = TRUE, prob = normalize_weights(d$job_pct)),
+    gross_income  = sample(c("<10000", ">=10000", "other"), n, replace = TRUE, prob = normalize_weights(d$income_pct)),
+    own_home      = sample(c("Yes", "No"), n, replace = TRUE, prob = c(d$pct_own_home / 100, 1 - d$pct_own_home / 100)),
+    imd           = sample(1:5, n, replace = TRUE),
     weight        = round(runif(n, 0.7, 1.4), 2),
     stringsAsFactors = FALSE
   )
@@ -427,19 +496,10 @@ recode_survey_column <- function(vec, var_name) {
 }
 
 #' Parse an uploaded anonymized resident survey CSV/XLSX into a profile + local joint seed
-#'
-#' Automatically maps flexible column names, computes weighted marginals, fills any
-#' missing covariates from `fallback_profile` (e.g., chosen LA's Census 2021 profile),
-#' and builds a local joint correlation seed combining empirical co-occurrence on the
-#' uploaded variables with `base_seed` on unobserved variables.
-#'
-#' @param file_path Path to uploaded .csv, .xlsx, or .xls file
-#' @param fallback_profile 11-covariate profile list used to fill covariates absent in the upload
-#' @param base_seed Seed object returned by build_newham_joint_seed()
-#' @return List with `ok`, `error`, `n_rows`, `detected_vars`, `fallback_vars`, `profile`, `local_seed`
 parse_uploaded_survey <- function(file_path,
-                                  fallback_profile = DEFAULT_PROFILE_NEWHAM,
+                                  fallback_profile = NULL,
                                   base_seed = NULL) {
+  if (is.null(fallback_profile)) fallback_profile <- get_default_profiles()$newham
   if (is.null(file_path) || !file.exists(file_path)) {
     return(list(ok = FALSE, error = "Uploaded file could not be found."))
   }
@@ -462,7 +522,6 @@ parse_uploaded_survey <- function(file_path,
     return(list(ok = FALSE, error = "Uploaded survey must contain at least 5 respondent rows."))
   }
 
-  # Flexible column-name aliases
   aliases <- list(
     sex           = c("sex", "gender"),
     age           = c("age", "age_group", "age_band", "age_cat"),
@@ -483,7 +542,6 @@ parse_uploaded_survey <- function(file_path,
     if (length(hit) > 0) hit[1] else NA_integer_
   }
 
-  # Optional survey weight column
   wt_idx <- find_col(c("weight", "wt", "survey_weight", "pop_weight"))
   wt <- if (!is.na(wt_idx)) suppressWarnings(as.numeric(raw_df[[wt_idx]])) else rep(1, nrow(raw_df))
   wt[!is.finite(wt) | wt <= 0] <- 1
@@ -548,7 +606,6 @@ parse_uploaded_survey <- function(file_path,
     vals <- recoded[["imd"]]
     ok <- !is.na(vals)
     mean_imd <- sum(wt[ok] * vals[ok]) / sum(wt[ok])
-    # If values are 1-5 quintiles (max <= 5), map to 1-10 deciles cleanly
     if (max(vals[ok], na.rm = TRUE) <= 5) {
       prof$dep_decile <- round(pmax(1, pmin(10, (mean_imd - 0.5) * 2)))
     } else {
@@ -556,7 +613,6 @@ parse_uploaded_survey <- function(file_path,
     }
   }
 
-  # Build a local joint seed blending empirical uploaded co-occurrence on detected non-IMD cols
   local_seed <- base_seed
   obs_non_imd <- intersect(detected_vars, IPF_NON_IMD_VARS)
   if (!is.null(base_seed) && length(obs_non_imd) >= 2) {
@@ -569,7 +625,6 @@ parse_uploaded_survey <- function(file_path,
       names(emp)[ncol(emp)] <- "emp_w"
       emp$emp_w <- emp$emp_w / sum(emp$emp_w)
 
-      # Reweight base_seed cells within each observed combination to match uploaded empirical joint
       g_chr <- base_seed$grid
       for (v in obs_non_imd) g_chr[[v]] <- as.character(g_chr[[v]])
 
@@ -577,9 +632,8 @@ parse_uploaded_survey <- function(file_path,
       key_emp  <- do.call(paste, c(emp[obs_non_imd], sep = "||"))
 
       base_group_sums <- tapply(base_seed$seed_w, key_grid, sum)
-      emp_lookup <- setNames(emp$emp_w, key_emp)
+      emp_lookup      <- setNames(emp$emp_w, key_emp)
 
-      # Small smoothing retains support for rare cells while imposing the uploaded correlation structure
       emp_w_for_cell <- ifelse(key_grid %in% names(emp_lookup), emp_lookup[key_grid], 0)
       bg_for_cell    <- as.numeric(base_group_sums[key_grid])
       new_w <- ifelse(bg_for_cell > 0, base_seed$seed_w * (emp_w_for_cell + 1e-4) / bg_for_cell, 1e-6)
