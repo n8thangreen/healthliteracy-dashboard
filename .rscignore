@@ -1,15 +1,13 @@
 # .rscignore
-# Files to ignore when deploying Shiny App to Posit Connect / shinyapps.io
+# Files and directories to ignore when deploying to Posit Connect Cloud / shinyapps.io
 
-.git/
-.agents/
-.Rproj.user/
-main.qmd
-main.html
-main_files/
-tests/
-data-raw/
-images/
+.git
+.agents
+.Rproj.user
+tests
+data-raw
+images
+rsconnect
 Dockerfile
 .dockerignore
 .gitignore

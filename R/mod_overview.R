@@ -21,11 +21,15 @@ mod_overview_ui <- function(id) {
           h2(class = "mb-2 fw-bold", style = "color: var(--bs-primary);",
              "Health Literacy Knowledge Exchange Platform"),
           p(class = "lead mb-0 text-body-secondary",
-            "An interactive Bayesian Multilevel Regression & Post-Stratification (MRP) analytics platform modeling small-area health literacy, IT literacy, and numeracy across England and Newham.")
+            "An interactive Bayesian Multilevel Regression & Post-Stratification (MRP) analytics platform modeling small-area health literacy, IT literacy, and numeracy across England using real Stan HMC/NUTS posterior draws (SfL 2011 & OECD PIAAC 2023).")
         ),
         div(
           class = "d-flex align-items-center gap-3 bg-white px-3 py-2 rounded border shadow-sm",
-          tags$span(class = "fw-bold fs-5", style = "color: var(--bs-primary); letter-spacing: 0.04em;", "UCL"),
+          tags$img(
+            src    = "ucl-logo-primary.svg",
+            alt    = "UCL logo",
+            height = "34px"
+          ),
           tags$span(class = "text-muted", "|"),
           tags$img(
             src    = "newham-london-logo.png",
@@ -61,7 +65,7 @@ mod_overview_ui <- function(id) {
         card_body(
           fillable = FALSE,
           p(class = "small text-body-secondary mb-3",
-            "Explore interactive choropleth & bubble maps of MRP-estimated low health literacy across all 309 English councils (ONS Census 2021 + IoD 2019) with ordered rankings and searchable tables."),
+            "Explore interactive choropleth & bubble maps across all 309 English councils under SfL 2011 or OECD PIAAC 2023 Stan models, with ordered rankings and CSV export."),
           actionButton(
             ns("go_map"), "Explore Spatial Map",
             icon  = bs_icon("arrow-right"),
@@ -79,7 +83,7 @@ mod_overview_ui <- function(id) {
         card_body(
           fillable = FALSE,
           p(class = "small text-body-secondary mb-3",
-            "Build custom local population profiles across all 11 study covariates (demographics, language, education, work, income, housing, and IMD) to estimate baseline literacy."),
+            "Load any of England's 309 councils (e.g., Newham or Camden), tweak all 11 covariates, or upload an anonymized local resident survey CSV/Excel to run cell-level IPF MRP."),
           actionButton(
             ns("go_custom"), "Build Custom Profile",
             icon  = bs_icon("arrow-right"),
@@ -97,7 +101,7 @@ mod_overview_ui <- function(id) {
         card_body(
           fillable = FALSE,
           p(class = "small text-body-secondary mb-3",
-            "Inspect real UCL/Newham Bayesian posterior Average Marginal Effects (AME), category scatter plots, and SUCRA ranking curves across all 11 covariates."),
+            "Inspect Bayesian Stan MRP-ATE forest plots (overall or subgroup-stratified), Rankograms, SUCRA (%) tables, and category scatter plots for SfL 2011 & PIAAC 2023."),
           actionButton(
             ns("go_stratified"), "Explore Stratified Data",
             icon  = bs_icon("arrow-right"),
@@ -115,7 +119,7 @@ mod_overview_ui <- function(id) {
         card_body(
           fillable = FALSE,
           p(class = "small text-body-secondary mb-3",
-            "Run counterfactual policy simulations (qualification uplift, ESOL, skills progression, housing/IMD) directly across 250 real Bayesian Stan posterior draws with 95% credible intervals."),
+            "Run counterfactual policy simulations (qualification uplift, ESOL, skills progression, housing/IMD) across 400 Stan HMC draws with population ATE, ATT, 95% CrIs, and CSV briefs."),
           actionButton(
             ns("go_simulator"), "Simulate Interventions",
             icon  = bs_icon("arrow-right"),
@@ -136,14 +140,14 @@ mod_overview_ui <- function(id) {
         ),
         card_body(
           fillable = FALSE,
-          p(strong("Knowledge Exchange Innovation Fund (KEIF)"), " — UCL & Newham Council Collaboration."),
+          p(strong("Knowledge Exchange Innovation Fund (KEIF)"), " — UCL, Newham Council & Camden Council Collaboration."),
           p("Health literacy is a critical social determinant of health. Lower health literacy is strongly associated with increased emergency hospital admissions, poorer self-management of chronic conditions, and widened health inequalities."),
-          p("This platform translates hierarchical Bayesian MRP statistical models into an interactive decision-support tool so local authorities can examine demographic drivers and benchmark local health literacy needs."),
+          p("This platform translates Bayesian Stan MRP statistical models into an interactive decision-support tool so local authorities can examine demographic drivers, compare national surveys, and model intervention scenarios."),
           tags$ul(
             class = "mb-0",
-            tags$li(strong("Consistent Low-Literacy Scale: "), "All tabs report prevalence below Skills for Life thresholds (Literacy L2, Numeracy L1, ICT EL3, and combined HLN) — lower % means better health literacy, matching NHS England / Southampton GeoData and our BMC Public Health study."),
-            tags$li(strong("Top Determinants (Newham Study): "), "Qualification level (>=Level 2) improves all three outcomes; English first language strongly drives Literacy, while Age >=45 is the #1 driver of low ICT literacy."),
-            tags$li(strong("MRP Calculation: "), "All 309 English Local Authority map estimates (ONS 2021 LAD boundaries) are calculated via the 11-covariate MRP engine using real ONS Census 2021 + MHCLG IoD 2019 covariates, with Bayesian posterior draws powering the Stratified Explorer.")
+            tags$li(strong("Consistent Low-Literacy Scale: "), "All tabs report prevalence below Skills for Life thresholds (Literacy L2, Numeracy L1, ICT EL3, and combined HLN) — lower % means better health literacy, matching NHS England / Southampton GeoData and Green & Hawkings (BMC Public Health)."),
+            tags$li(strong("Dual Training Surveys (SfL 2011 & PIAAC 2023): "), "Switch live between full 11-covariate Skills for Life 2011 Stan MCMC models and 6-covariate OECD PIAAC 2023 England Stan MCMC models for cross-survey sensitivity checks."),
+            tags$li(strong("Cell-Level Post-Stratification: "), "Both IPF (Newham survey correlation seed) and Independent Marginals modes evaluate exact 3,072-cell post-stratification across 400 real Stan HMC/NUTS posterior draws.")
           )
         )
       ),
@@ -154,7 +158,7 @@ mod_overview_ui <- function(id) {
           bs_icon("graph-up", class = "me-2"),
           "National Benchmarks Overview (% Low Prevalence)",
           info_tooltip(
-            "National England benchmarks for % of adults BELOW health literacy thresholds (lower = better), from SfL 2011 / Rowlands et al. (2015) and OECD PIAAC.",
+            "National England benchmarks for % of adults BELOW health literacy thresholds (lower = better), computed from SfL 2011, Southampton/NHS GeoData, and OECD PIAAC 2023 (ICT EL3 is measured in SfL 2011 only).",
             title = "About national benchmarks"
           )
         ),
@@ -176,8 +180,8 @@ mod_overview_server <- function(id, benchmarks, parent_session, nav_id = "main_n
       df <- data.frame(
         Dimension = factor(rep(dims, 3), levels = dims),
         Survey = factor(
-          rep(c("SfL 2011 (Weighted)", "GeoData England Mean", "PIAAC (Mapped)"), each = 4),
-          levels = c("SfL 2011 (Weighted)", "GeoData England Mean", "PIAAC (Mapped)")
+          rep(c("SfL 2011 (Weighted)", "GeoData England Mean", "PIAAC 2023 (Weighted)"), each = 4),
+          levels = c("SfL 2011 (Weighted)", "GeoData England Mean", "PIAAC 2023 (Weighted)")
         ),
         Prevalence = c(
           benchmarks$sfl$hl_num_combined,
@@ -193,7 +197,8 @@ mod_overview_server <- function(id, benchmarks, parent_session, nav_id = "main_n
           benchmarks$piaac$numeracy,
           benchmarks$piaac$ict_literacy
         )
-      )
+      ) |>
+        dplyr::filter(is.finite(Prevalence))
 
       p <- ggplot(df, aes(
         x    = Dimension,
@@ -203,9 +208,9 @@ mod_overview_server <- function(id, benchmarks, parent_session, nav_id = "main_n
       )) +
         geom_col(position = position_dodge(width = 0.78), width = 0.70) +
         scale_fill_manual(values = c(
-          "SfL 2011 (Weighted)"  = KE_PALETTE$primary,
-          "GeoData England Mean" = KE_PALETTE$success,
-          "PIAAC (Mapped)"       = KE_PALETTE$info
+          "SfL 2011 (Weighted)"   = KE_PALETTE$primary,
+          "GeoData England Mean"  = KE_PALETTE$success,
+          "PIAAC 2023 (Weighted)" = KE_PALETTE$info
         )) +
         ylim(0, 100) +
         labs(title = "National % Low Health Literacy Benchmarks (Lower = Better)", x = NULL, y = "% Below Threshold") +

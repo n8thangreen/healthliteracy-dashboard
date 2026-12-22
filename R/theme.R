@@ -92,9 +92,6 @@ ke_theme <- function() {
 }
 
 #' Accessible contextual help tooltip using Bootstrap Icons
-#'
-#' @param text Tooltip explanation text
-#' @param title Accessible screen-reader title describing the trigger purpose
 info_tooltip <- function(text, title = "More information") {
   bslib::tooltip(
     bsicons::bs_icon("info-circle", title = title, class = "text-muted ms-1"),
@@ -114,8 +111,8 @@ label_with_tooltip <- function(label, tip, title = paste("About", label)) {
 
 #' Concise data provenance badge with explanatory tooltip
 #'
-#' @param type "study", "census_mrp", "stan_mrp", or "illustrative"
-data_provenance_badge <- function(type = c("study", "census_mrp", "stan_mrp", "illustrative")) {
+#' @param type "study", "census_mrp", "stan_mrp", "piaac_mrp", or "illustrative"
+data_provenance_badge <- function(type = c("study", "census_mrp", "stan_mrp", "piaac_mrp", "illustrative")) {
   type <- match.arg(type)
   if (type == "study") {
     bslib::tooltip(
@@ -124,25 +121,34 @@ data_provenance_badge <- function(type = c("study", "census_mrp", "stan_mrp", "i
         bsicons::bs_icon("check-circle", class = "me-1"),
         "UCL/Newham Study Data"
       ),
-      "Computed directly from posterior draws in data/healthliteracy_data.rda (UCL & Newham Council MRP study)."
+      "Computed directly from raw Stan MCMC posterior draws in data/healthliteracy_data.rda (UCL & Newham Council MRP study)."
     )
   } else if (type == "census_mrp") {
     bslib::tooltip(
       tags$span(
         class = "badge rounded-pill text-bg-info text-white ms-2 fw-normal",
         bsicons::bs_icon("database-check", class = "me-1"),
-        "Stan MRP: Census 2021 + IoD 2019"
+        "Stan MCMC (SfL 2011) · Census 2021"
       ),
-      "Calculated directly from 250 Bayesian Stan MCMC posterior draws (n8thangreen/healthliteracy) applied to official ONS Census 2021 + MHCLG IoD 2019 covariates per Local Authority."
+      "Calculated from 400 Bayesian Stan HMC/NUTS posterior draws (rstanarm::stan_glm, 4 chains, SfL 2011 microdata) applied to official ONS Census 2021 + MHCLG IoD 2019 covariates per Local Authority."
+    )
+  } else if (type == "piaac_mrp") {
+    bslib::tooltip(
+      tags$span(
+        class = "badge rounded-pill text-bg-secondary ms-2 fw-normal",
+        bsicons::bs_icon("globe2", class = "me-1"),
+        "Stan MCMC (PIAAC 2023) · 6 Covariates"
+      ),
+      "Calculated from 400 Bayesian Stan HMC/NUTS posterior draws (rstanarm::stan_glm, 4 chains) fitted to OECD PIAAC 2023 England microdata across its 6 directly observed covariates (ICT EL3 not in PIAAC)."
     )
   } else if (type == "stan_mrp") {
     bslib::tooltip(
       tags$span(
         class = "badge rounded-pill text-bg-primary ms-2 fw-normal",
         bsicons::bs_icon("cpu", class = "me-1"),
-        "Stan Counterfactual MRP (250 MCMC Draws)"
+        "Stan Counterfactual MRP (400 HMC Draws)"
       ),
-      "Computed draw-by-draw across 250 real Stan Bayesian posterior draws via counterfactual shifts to real local covariates (zero hardcoded multipliers)."
+      "Computed draw-by-draw across 400 real Bayesian Stan HMC/NUTS posterior draws via counterfactual shifts to real local covariates (zero hardcoded multipliers)."
     )
   } else {
     bslib::tooltip(
@@ -169,10 +175,6 @@ theme_ke <- function(base_size = 11) {
 }
 
 #' Convert a ggplot object to a clean, responsive plotly widget
-#'
-#' @param p ggplot object
-#' @param tooltip Plotly tooltip fields (default "text" or "all")
-#' @param show_legend Logical, whether to show legend
 style_plotly <- function(p, tooltip = "all", show_legend = TRUE) {
   pl <- plotly::ggplotly(p, tooltip = tooltip) |>
     plotly::layout(

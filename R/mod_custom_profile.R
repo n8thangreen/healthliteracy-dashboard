@@ -1,6 +1,7 @@
 # R/mod_custom_profile.R
 # Custom Local Population Profile Builder Module
-# All 11 Study Covariates + Anonymized Local Resident Survey Upload + IPF Correlation Toggle
+# All 11 Study Covariates + Load Any Council Baseline (e.g., Camden) + Local Survey Upload
+# + Training Survey Toggle (SfL 2011 vs OECD PIAAC 2023) + IPF / Cell-Level Independent Toggle
 
 library(shiny)
 library(bslib)
@@ -16,23 +17,76 @@ mod_custom_profile_ui <- function(id, las = NULL) {
   layout_sidebar(
     fillable = TRUE,
     sidebar = sidebar(
-      width = 360,
+      width = 365,
       title = "Local Demographic Profile (11 Covariates)",
       tags$p(
         class = "small text-muted mb-2",
-        "Adjust covariates manually or upload an anonymized local resident survey. Predictions report % LOW literacy (lower = better)."
+        "Load any English council, adjust covariates manually, or upload an anonymized local resident survey. Predictions report % LOW literacy (lower = better)."
+      ),
+      radioButtons(
+        ns("survey_source"),
+        label = label_with_tooltip(
+          "Training Survey (Stan MCMC)",
+          "SfL 2011 uses all 11 covariates and predicts all 4 outcomes. OECD PIAAC 2023 uses its 6 directly observed covariates (sex, age, UK born, English first language, qualification, working status) for HLN, Literacy L2, and Numeracy L1."
+        ),
+        choices = c(
+          "Skills for Life 2011 (11 covariates)" = "sfl",
+          "OECD PIAAC 2023 (6 covariates)"       = "piaac"
+        ),
+        selected = "sfl"
       ),
       radioButtons(
         ns("corr_mode"),
         label = label_with_tooltip(
           "Covariate Joint Structure",
-          "IPF rakes the 3,072-cell Newham Residents Survey correlation structure (or your uploaded survey's empirical correlations) to match your 11 marginals. Independent mode ignores within-person correlations."
+          "IPF rakes the 3,072-cell Newham Residents Survey (or your uploaded survey) correlation structure to match your marginals. Independent mode uses exact cell-level product weights w_c = prod_k p_k across all 3,072 cells."
         ),
         choices = c(
-          "Use Newham survey correlation structure (IPF)" = "ipf",
-          "Assume independent marginals"                  = "independent"
+          "Use Newham survey correlation structure (IPF)"  = "ipf",
+          "Assume independent marginals (Cell-Level MRP)"  = "independent"
         ),
         selected = "ipf"
+      ),
+      # Quick Council Preset Loader (e.g., Camden, Newham, Birmingham)
+      tags$div(
+        class = "p-2 bg-body-tertiary rounded border mb-2",
+        tags$div(class = "fw-semibold small mb-1", bs_icon("building", class = "me-1"), "Load Any Council Baseline (Census 2021)"),
+        div(
+          class = "d-flex gap-2 align-items-end",
+          div(
+            class = "flex-grow-1",
+            selectInput(
+              ns("preset_la_select"),
+              label    = NULL,
+              choices  = la_choices,
+              selected = if ("Camden" %in% la_choices) "Camden" else la_choices[1],
+              width    = "100%"
+            )
+          ),
+          actionButton(
+            ns("load_la_btn"),
+            "Load",
+            icon  = bs_icon("download"),
+            class = "btn-primary btn-sm mb-3"
+          )
+        ),
+        layout_column_wrap(
+          width = 1 / 2,
+          fill  = FALSE,
+          gap   = "0.4rem",
+          actionButton(
+            ns("preset_newham"),
+            "Newham",
+            icon  = bs_icon("arrow-counterclockwise"),
+            class = "btn-outline-primary btn-sm"
+          ),
+          actionButton(
+            ns("preset_england"),
+            "England Mean",
+            icon  = bs_icon("geo-alt"),
+            class = "btn-outline-secondary btn-sm"
+          )
+        )
       ),
       accordion(
         id       = ns("profile_acc"),
@@ -120,28 +174,10 @@ mod_custom_profile_ui <- function(id, las = NULL) {
             ns("dep_decile"),
             label = label_with_tooltip(
               "IMD Deprivation Decile",
-              "Index of Multiple Deprivation decile from 1 (most deprived 10% of England) to 10 (least deprived 10%). Newham average is decile 2."
+              "Index of Multiple Deprivation decile from 1 (most deprived 10% of England) to 10 (least deprived 10%). Loading a specific council also preserves its exact IoD 2019 IMD score."
             ),
             min = 1, max = 10, value = d$dep_decile, step = 1
           )
-        )
-      ),
-      layout_column_wrap(
-        width = 1 / 2,
-        fill  = FALSE,
-        gap   = "0.4rem",
-        class = "mt-2",
-        actionButton(
-          ns("preset_newham"),
-          "Newham Baseline",
-          icon  = bs_icon("arrow-counterclockwise"),
-          class = "btn-outline-primary btn-sm"
-        ),
-        actionButton(
-          ns("preset_england"),
-          "England Typical",
-          icon  = bs_icon("geo-alt"),
-          class = "btn-outline-secondary btn-sm"
         )
       )
     ),
@@ -187,10 +223,10 @@ mod_custom_profile_ui <- function(id, las = NULL) {
         full_screen = TRUE,
         min_height  = 380,
         card_header(
-          "Predicted % Low Literacy (Lower = Better)",
+          uiOutput(ns("pred_card_header"), inline = TRUE),
           info_tooltip(
-            "Predictions evaluated directly across 250 real Bayesian Stan MCMC posterior draws (n8thangreen/healthliteracy). Toggle IPF vs Independent marginals in the sidebar to inspect the effect of joint covariate correlations.",
-            title = "About 11-covariate Stan MRP predictions"
+            "Predictions evaluated directly across 400 real Bayesian Stan HMC/NUTS posterior draws. Switch between SfL 2011 (11 covariates) and OECD PIAAC 2023 (6 observed covariates), or toggle IPF vs Independent cell-level MRP.",
+            title = "About Stan MRP predictions"
           )
         ),
         plotlyOutput(ns("custom_dimensions_chart"), height = "100%"),
@@ -205,7 +241,7 @@ mod_custom_profile_ui <- function(id, las = NULL) {
         card_header(
           "11-Covariate Profile Composition",
           info_tooltip(
-            "Displays active shares across all 11 study covariates (binary shares + normalized occupation/income shares and IMD score).",
+            "Displays active shares across all 11 study covariates (binary shares + normalized occupation/income shares and IMD decile). Under PIAAC 2023, the 6 directly observed covariates drive predictions.",
             title = "About profile composition"
           )
         ),
@@ -220,8 +256,15 @@ mod_custom_profile_server <- function(id, las = NULL, benchmarks, newham_seed = 
     ns <- session$ns
     default_profs  <- get_default_profiles()
     uploaded_state <- reactiveVal(NULL)
+    # Track exact IMD score & preset label when a specific LA is loaded (cleared if user moves dep_decile)
+    preset_meta <- reactiveVal(list(label = "Newham (Census 2021)", imd_score = default_profs$newham$imd_score, dep_decile = default_profs$newham$dep_decile))
 
-    apply_preset <- function(p) {
+    apply_preset <- function(p, label = "Custom Profile") {
+      preset_meta(list(
+        label      = label,
+        imd_score  = p$imd_score,
+        dep_decile = round(p$dep_decile)
+      ))
       updateSliderInput(session, "pct_female",       value = round(p$pct_female))
       updateSliderInput(session, "pct_age_45plus",   value = round(p$pct_age_45plus))
       updateSliderInput(session, "pct_white",        value = round(p$pct_white))
@@ -240,17 +283,25 @@ mod_custom_profile_server <- function(id, las = NULL, benchmarks, newham_seed = 
       updateSliderInput(session, "dep_decile",       value = round(p$dep_decile))
     }
 
+    observeEvent(input$load_la_btn, {
+      req(!is.null(las), input$preset_la_select)
+      row <- las[las$la_name == input$preset_la_select, , drop = FALSE]
+      if (nrow(row) > 0) {
+        uploaded_state(NULL)
+        apply_preset(extract_la_profile(row), label = paste0(row$la_name[1], " (Census 2021)"))
+      }
+    })
+
     observeEvent(input$preset_newham, {
       uploaded_state(NULL)
-      apply_preset(default_profs$newham)
+      apply_preset(default_profs$newham, label = "Newham (Census 2021)")
     })
 
     observeEvent(input$preset_england, {
       uploaded_state(NULL)
-      apply_preset(default_profs$england)
+      apply_preset(default_profs$england, label = "England Mean (Census 2021)")
     })
 
-    # Downloadable anonymized survey CSV template
     output$download_template <- downloadHandler(
       filename = function() "local_resident_survey_template.csv",
       content  = function(file) {
@@ -258,7 +309,6 @@ mod_custom_profile_server <- function(id, las = NULL, benchmarks, newham_seed = 
       }
     )
 
-    # Parse uploaded CSV / Excel resident survey microdata
     observeEvent(input$survey_file, {
       req(input$survey_file$datapath)
 
@@ -276,13 +326,13 @@ mod_custom_profile_server <- function(id, las = NULL, benchmarks, newham_seed = 
       uploaded_state(parsed)
 
       if (isTRUE(parsed$ok)) {
-        apply_preset(parsed$profile)
+        apply_preset(parsed$profile, label = paste0("Uploaded Survey (n = ", parsed$n_rows, ")"))
       }
     })
 
     observeEvent(input$clear_upload, {
       uploaded_state(NULL)
-      apply_preset(default_profs$newham)
+      apply_preset(default_profs$newham, label = "Newham (Census 2021)")
     })
 
     output$upload_status <- renderUI({
@@ -298,13 +348,18 @@ mod_custom_profile_server <- function(id, las = NULL, benchmarks, newham_seed = 
       } else {
         " All 11 covariates supplied."
       }
+      seed_txt <- if (isTRUE(st$seed_used_uploaded)) {
+        paste0(" Empirical correlation seed built from ", st$n_complete_seed, " complete rows.")
+      } else {
+        paste0(" Complete rows (", st$n_complete_seed, ") below threshold — uploaded marginals applied with Newham correlation seed.")
+      }
 
       tagList(
         div(
           class = "alert alert-success py-2 px-2 small mb-2",
           bs_icon("check-circle", class = "me-1"),
           strong(paste0("Loaded ", st$n_rows, " respondents")),
-          paste0(" (", length(st$detected_vars), "/11 covariates).", fb_txt)
+          paste0(" (", length(st$detected_vars), "/11 covariates).", fb_txt, seed_txt)
         ),
         actionButton(
           ns("clear_upload"),
@@ -315,8 +370,26 @@ mod_custom_profile_server <- function(id, las = NULL, benchmarks, newham_seed = 
       )
     })
 
+    active_survey <- reactive({
+      sv <- input$survey_source %||% "sfl"
+      if (identical(sv, "piaac") && !is.null(newham_seed$piaac_cells)) "piaac" else "sfl"
+    })
+
+    active_corr_mode <- reactive({
+      input$corr_mode %||% "ipf"
+    })
+
     profile_inputs <- reactive({
-      d <- default_profs$newham
+      d  <- default_profs$newham
+      pm <- preset_meta()
+      cur_dep <- input$dep_decile %||% d$dep_decile
+      # Keep exact LA imd_score if decile hasn't been manually moved away from loaded preset
+      exact_imd <- if (!is.null(pm$imd_score) && isTRUE(all.equal(as.numeric(cur_dep), as.numeric(pm$dep_decile)))) {
+        pm$imd_score
+      } else {
+        NULL
+      }
+
       list(
         pct_female       = input$pct_female       %||% d$pct_female,
         pct_age_45plus   = input$pct_age_45plus   %||% d$pct_age_45plus,
@@ -337,31 +410,25 @@ mod_custom_profile_server <- function(id, las = NULL, benchmarks, newham_seed = 
           other = input$inc_other %||% unname(d$income_pct["other"])
         ),
         pct_own_home = input$pct_own_home %||% d$pct_own_home,
-        dep_decile   = input$dep_decile   %||% d$dep_decile
+        dep_decile   = cur_dep,
+        imd_score    = exact_imd
       )
     })
 
-    # Active correlation seed: uploaded local survey seed if present, else Newham NRS seed
     active_seed <- reactive({
       st <- uploaded_state()
-      if (!is.null(st) && isTRUE(st$ok) && !is.null(st$local_seed)) {
-        st$local_seed
-      } else {
-        newham_seed
-      }
-    })
-
-    active_corr_mode <- reactive({
-      input$corr_mode %||% "ipf"
+      if (!is.null(st) && isTRUE(st$ok) && !is.null(st$local_seed)) st$local_seed else newham_seed
     })
 
     custom_pred <- reactive({
       prof <- profile_inputs()
       seed <- active_seed()
-      if (identical(active_corr_mode(), "ipf") && !is.null(seed)) {
-        predict_profile_ipf(prof, seed)
+      sv   <- active_survey()
+      mode <- active_corr_mode()
+      if (!is.null(seed)) {
+        predict_profile_ipf(prof, seed, survey = sv, corr_mode = mode)
       } else {
-        predict_profile_11(prof, stan_bundle = stan_bundle)
+        predict_profile_11(prof, stan_bundle = stan_bundle, survey = sv)
       }
     })
 
@@ -378,15 +445,24 @@ mod_custom_profile_server <- function(id, las = NULL, benchmarks, newham_seed = 
     output$job_sum_badge    <- renderUI(sum_badge(custom_pred()$profile_summary$job_sum, "Occupation"))
     output$income_sum_badge <- renderUI(sum_badge(custom_pred()$profile_summary$income_sum, "Income"))
 
+    output$pred_card_header <- renderUI({
+      sv <- active_survey()
+      badge <- if (identical(sv, "piaac")) data_provenance_badge("piaac_mrp") else data_provenance_badge("census_mrp")
+      tags$span("Predicted % Low Literacy (Lower = Better)", badge)
+    })
+
     fmt_cri <- function(bounds) {
-      if (is.null(bounds) || length(bounds) != 2) return("")
+      if (is.null(bounds) || length(bounds) != 2 || any(is.na(bounds))) return("Not in PIAAC 2023")
       paste0("95% CrI: [", bounds[1], "%, ", bounds[2], "%]")
     }
 
     output$kpi_hln <- renderText(paste0(custom_pred()$hln_combined, "%"))
     output$kpi_hl  <- renderText(paste0(custom_pred()$health_literacy, "%"))
     output$kpi_num <- renderText(paste0(custom_pred()$numeracy, "%"))
-    output$kpi_ict <- renderText(paste0(custom_pred()$ict_literacy, "%"))
+    output$kpi_ict <- renderText({
+      v <- custom_pred()$ict_literacy
+      if (is.na(v)) "N/A" else paste0(v, "%")
+    })
 
     output$cri_hln <- renderText(fmt_cri(custom_pred()$cri$hln_combined))
     output$cri_hl  <- renderText(fmt_cri(custom_pred()$cri$health_literacy))
@@ -394,41 +470,55 @@ mod_custom_profile_server <- function(id, las = NULL, benchmarks, newham_seed = 
     output$cri_ict <- renderText(fmt_cri(custom_pred()$cri$ict_literacy))
 
     output$seed_footer <- renderText({
-      res <- custom_pred()
-      if (!is.null(res$ipf_meta)) {
+      res    <- custom_pred()
+      sv_txt <- if (identical(active_survey(), "piaac")) "PIAAC 2023 (6 observed covariates)" else "SfL 2011 (11 covariates)"
+      pm     <- preset_meta()
+      if (!is.null(res$ipf_meta) && identical(res$ipf_meta$corr_mode, "ipf")) {
         paste0(
-          "Mode: Cell-level IPF MRP | Seed: ", res$ipf_meta$seed,
-          " (converged in ", res$ipf_meta$iterations, " iters)"
+          "Baseline: ", pm$label, " | ", sv_txt, " | Cell-level IPF MRP (",
+          res$ipf_meta$iterations, " iters) · Seed: ", res$ipf_meta$seed
         )
       } else {
-        "Mode: Independent marginals (aggregate MRP — no correlation seed applied)"
+        paste0("Baseline: ", pm$label, " | ", sv_txt, " | Cell-level Independent MRP (3,072 product cells)")
       }
     })
 
     output$custom_dimensions_chart <- renderPlotly({
       res <- custom_pred()
-      dims <- c("Low HLN\n(Combined)", "Low Literacy\n(Below L2)", "Low Numeracy\n(Below L1)", "Low ICT\n(Below EL3)")
-      df <- data.frame(
-        Dimension  = factor(dims, levels = dims),
-        Percentage = c(res$hln_combined, res$health_literacy, res$numeracy, res$ict_literacy),
-        SfL        = c(benchmarks$sfl$hl_num_combined, benchmarks$sfl$health_literacy, benchmarks$sfl$numeracy, benchmarks$sfl$ict_literacy)
-      )
+      sv  <- active_survey()
+      ref_bench <- if (identical(sv, "piaac")) benchmarks$piaac else benchmarks$sfl
+      ref_lbl   <- if (identical(sv, "piaac")) "PIAAC 2023 England" else "SfL 2011 England"
+
+      if (identical(sv, "piaac")) {
+        dims <- c("Low HLN\n(Combined)", "Low Literacy\n(Below L2)", "Low Numeracy\n(Below L1)")
+        df <- data.frame(
+          Dimension  = factor(dims, levels = dims),
+          Percentage = c(res$hln_combined, res$health_literacy, res$numeracy),
+          RefBench   = c(ref_bench$hl_num_combined, ref_bench$health_literacy, ref_bench$numeracy)
+        )
+        pal_vals <- setNames(c(KE_PALETTE$primary, KE_PALETTE$info, KE_PALETTE$success), dims)
+      } else {
+        dims <- c("Low HLN\n(Combined)", "Low Literacy\n(Below L2)", "Low Numeracy\n(Below L1)", "Low ICT\n(Below EL3)")
+        df <- data.frame(
+          Dimension  = factor(dims, levels = dims),
+          Percentage = c(res$hln_combined, res$health_literacy, res$numeracy, res$ict_literacy),
+          RefBench   = c(ref_bench$hl_num_combined, ref_bench$health_literacy, ref_bench$numeracy, ref_bench$ict_literacy)
+        )
+        pal_vals <- setNames(c(KE_PALETTE$primary, KE_PALETTE$info, KE_PALETTE$success, KE_PALETTE$secondary), dims)
+      }
 
       p <- ggplot(df, aes(
         x    = Dimension,
         y    = Percentage,
         fill = Dimension,
-        text = paste0(gsub("\n", " ", Dimension), ": ", Percentage, "% (SfL England: ", SfL, "%)")
+        text = paste0(gsub("\n", " ", Dimension), ": ", Percentage, "% (", ref_lbl, ": ", RefBench, "%)")
       )) +
         geom_col(width = 0.58) +
-        geom_point(aes(y = SfL), color = KE_PALETTE$danger, size = 3, shape = 18) +
+        geom_point(aes(y = RefBench), color = KE_PALETTE$danger, size = 3, shape = 18) +
         ylim(0, 100) +
-        scale_fill_manual(values = setNames(
-          c(KE_PALETTE$primary, KE_PALETTE$info, KE_PALETTE$success, KE_PALETTE$secondary),
-          dims
-        )) +
+        scale_fill_manual(values = pal_vals) +
         labs(
-          title = "% Low Prevalence (Red Diamonds = SfL England)",
+          title = paste0("% Low Prevalence (Red Diamonds = ", ref_lbl, ")"),
           x     = NULL,
           y     = "% Below Threshold (Lower = Better)"
         ) +
@@ -491,7 +581,7 @@ mod_custom_profile_server <- function(id, las = NULL, benchmarks, newham_seed = 
         fill = Group,
         text = ifelse(
           Covariate == "IMD Decile (x10 scale)",
-          paste0("IMD Deprivation Decile: ", ps$dep_decile, " / 10"),
+          paste0("IMD Decile: ", ps$dep_decile, "/10 (Score: ", round(ps$imd_score10 * 10, 1), ")"),
           paste0(Covariate, ": ", Percentage, "%")
         )
       )) +
@@ -518,7 +608,8 @@ mod_custom_profile_server <- function(id, las = NULL, benchmarks, newham_seed = 
       prediction  = custom_pred,
       inputs      = profile_inputs,
       active_seed = active_seed,
-      corr_mode   = active_corr_mode
+      corr_mode   = active_corr_mode,
+      survey      = active_survey
     )
   })
 }

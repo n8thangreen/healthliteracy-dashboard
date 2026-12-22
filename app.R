@@ -31,7 +31,7 @@ if (dir.exists("inst/docs")) {
   shiny::addResourcePath("docs", normalizePath("inst/docs", winslash = "/"))
 }
 
-# Load static datasets, real Stan MCMC posterior draws, & 3,072-cell Newham seed ONCE at startup
+# Load real Stan MCMC posterior draws (SfL 2011 + PIAAC 2023), 3,072-cell seed, & cached 309-LA data ONCE
 stan_bundle  <- load_stan_posterior()
 hl_data_env  <- load_healthliteracy_data()
 newham_seed  <- build_newham_joint_seed(hl_data_env, stan_bundle = stan_bundle)
@@ -47,9 +47,15 @@ ui <- page_navbar(
   title = tags$span(
     class = "d-inline-flex align-items-center gap-2",
     tags$img(
+      src    = "ucl-logo-primary.svg",
+      alt    = "UCL logo",
+      height = "24px",
+      style  = "border-radius: 3px; background: #fff; padding: 2px 5px;"
+    ),
+    tags$img(
       src    = "newham-london-logo.png",
       alt    = "Newham London logo",
-      height = "26px",
+      height = "24px",
       style  = "border-radius: 3px; background: #fff; padding: 1px 4px;"
     ),
     tags$span("Health Literacy KE Tool")
@@ -99,7 +105,7 @@ ui <- page_navbar(
     title = "Methodology",
     value = "methodology",
     icon  = bs_icon("book"),
-    mod_methodology_ui("methodology")
+    mod_methodology_ui("methodology", stan_bundle = stan_bundle)
   )
 )
 

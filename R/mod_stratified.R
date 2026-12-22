@@ -1,6 +1,7 @@
 # R/mod_stratified.R
-# Stratified Data Explorer: 100% Live MRP-Calculated Forest Plots, Rankograms, SUCRA & Scatter
-# Plus optional raw Stan ICT posterior draw explorer from data/healthliteracy_data.rda
+# Stratified Data Explorer: Live Stan MCMC Causal Effects (PIE/PAR, AME, ATT),
+# Subgroup-Stratified Forest Plots, Area-Specific Rankograms & SUCRA (%), Category Scatter,
+# plus optional raw Stan ICT posterior draw explorer from data/healthliteracy_data.rda.
 
 library(shiny)
 library(bslib)
@@ -16,6 +17,10 @@ mod_stratified_ui <- function(id, las, hl_data_env) {
   cov_keys    <- IPF_NON_IMD_VARS
   cov_choices <- setNames(cov_keys, vapply(cov_keys, format_covariate_label, character(1)))
 
+  strat_by_keys    <- c("sex", "age", "ethnicity", "uk_born", "english_lang", "qualification", "workingstatus", "own_home")
+  strat_by_choices <- c("Overall (Unstratified)" = "Overall",
+                        setNames(strat_by_keys, vapply(strat_by_keys, format_covariate_label, character(1))))
+
   rda_keys <- if (exists("strat_ame_data", envir = hl_data_env)) {
     names(get("strat_ame_data", envir = hl_data_env))
   } else {
@@ -26,23 +31,53 @@ mod_stratified_ui <- function(id, las, hl_data_env) {
   layout_sidebar(
     fillable = TRUE,
     sidebar = sidebar(
-      width = 335,
+      width = 350,
       title = "Stratified Explorer Controls",
       radioButtons(
         ns("data_source"),
         label = label_with_tooltip(
           "Computation Engine",
-          "Live MRP calculates every Forest Plot, Rankogram, SUCRA %, and Scatter Plot directly from the MRP equations using real ONS Census 2021 + IoD 2019 (or uploaded survey) covariates. Raw Stan Draws inspects the stored ICT posterior draws in healthliteracy_data.rda."
+          "Live Stan MRP computes PIE/PAR, AME, ATT, Rankograms, SUCRA %, and Scatter Plots from 400 Stan HMC/NUTS draws for any LA. Raw Stan Draws inspects stored Newham ICT draws in healthliteracy_data.rda."
         ),
         choices = c(
-          "Live MRP Equations (Any LA / Custom / Survey)" = "mrp",
-          "Raw Stan Draws (Newham ICT — .rda file)"       = "rda_ict"
+          "Live Stan MRP (Any LA / Custom / Survey)" = "mrp",
+          "Raw Stan Draws (Newham ICT — .rda file)"  = "rda_ict"
         ),
         selected = "mrp"
       ),
-      hr(),
+      hr(class = "my-2"),
       conditionalPanel(
         condition = sprintf("input['%s'] === 'mrp'", ns("data_source")),
+        radioButtons(
+          ns("estimand"),
+          label = label_with_tooltip(
+            "Causal Estimand",
+            "PIE / PAR (Population Intervention Effect = Local Share x ATT; Hubbard & van der Laan 2008) measures actual local population impact and varies markedly across councils. AME (ATE) measures hypothetical whole-population 0->1 effect (stable across councils). ATT measures per-person effect among eligible residents."
+          ),
+          choices = c(
+            "Population Impact — PIE / PAR (Share × ATT)" = "pie",
+            "Per-Person Marginal Effect — AME (ATE)"      = "ame",
+            "Eligible Subgroup Effect — ATT"              = "att"
+          ),
+          selected = "pie"
+        ),
+        checkboxInput(
+          ns("modifiable_only"),
+          label = "Modifiable Policy Factors Only",
+          value = FALSE
+        ),
+        radioButtons(
+          ns("survey_source"),
+          label = label_with_tooltip(
+            "Training Survey (Stan MCMC)",
+            "SfL 2011 models 11 covariates across Literacy, Numeracy & ICT. OECD PIAAC 2023 models 6 directly observed covariates across Literacy & Numeracy."
+          ),
+          choices = c(
+            "Skills for Life 2011 (11 covariates)" = "sfl",
+            "OECD PIAAC 2023 (6 covariates)"       = "piaac"
+          ),
+          selected = "sfl"
+        ),
         selectInput(
           ns("strat_la"),
           "Target Local Authority:",
@@ -53,22 +88,31 @@ mod_stratified_ui <- function(id, las, hl_data_env) {
           ns("strat_metric"),
           "Literacy Outcome (SfL Threshold):",
           choices  = c(
-            "Health Literacy (Below L2)"        = "Health Literacy",
-            "Numeracy (Below L1)"               = "Numeracy",
-            "ICT Literacy (Below EL3)"          = "ICT Literacy",
-            "All Three Outcomes (Side-by-Side)" = "All"
+            "Health Literacy (Below L2)"  = "Health Literacy",
+            "Numeracy (Below L1)"         = "Numeracy",
+            "ICT Literacy (Below EL3)"    = "ICT Literacy",
+            "All Outcomes (Side-by-Side)" = "All"
           ),
           selected = "Health Literacy"
+        ),
+        selectInput(
+          ns("live_stratum_var"),
+          label = label_with_tooltip(
+            "Stratify Live Effects By",
+            "Select 'Overall' for LA-wide effects, or pick a demographic variable (e.g., Sex or Age Group) to compare subgroup-specific effects side-by-side."
+          ),
+          choices  = strat_by_choices,
+          selected = "Overall"
         ),
         radioButtons(
           ns("corr_mode"),
           label = label_with_tooltip(
             "Covariate Joint Structure",
-            "IPF evaluates exact cell-level MRP-ATEs over all 3,072 raked cells using the Newham survey (or uploaded survey) correlation seed."
+            "IPF evaluates exact cell-level effects over 3,072 raked cells using the Newham survey (or uploaded survey) correlation seed; Independent mode uses cell-level product weights."
           ),
           choices = c(
             "Use Newham survey correlation structure (IPF)" = "ipf",
-            "Assume independent marginals"                  = "independent"
+            "Assume independent marginals (Cell-Level MRP)" = "independent"
           ),
           selected = "ipf"
         ),
@@ -114,7 +158,7 @@ mod_stratified_ui <- function(id, las, hl_data_env) {
       full_screen = TRUE,
       title       = uiOutput(ns("card_title")),
       nav_panel(
-        title = "MRP-ATE Forest Plot",
+        title = "Effect Forest Plot",
         icon  = bs_icon("distribute-horizontal"),
         card_body(
           fill  = FALSE,
@@ -137,11 +181,11 @@ mod_stratified_ui <- function(id, las, hl_data_env) {
         card_body(
           min_height = 440,
           layout_columns(
-            col_widths = breakpoints(md = c(12, 12), lg = c(8, 4)),
+            col_widths = breakpoints(md = c(12, 12), lg = c(7, 5)),
             plotlyOutput(ns("sucra_plot"), height = "100%"),
             div(
               style = "overflow-y: auto; max-height: 440px;",
-              tags$h6(class = "fw-semibold mb-2", "SUCRA (%) & Expected Rank"),
+              tags$h6(class = "fw-semibold mb-2", "SUCRA (%), Local Share & Expected Rank"),
               tableOutput(ns("sucra_table"))
             )
           )
@@ -166,7 +210,49 @@ mod_stratified_ui <- function(id, las, hl_data_env) {
 
 mod_stratified_server <- function(id, las, hl_data_env, custom_profile, newham_seed = NULL, stan_bundle = NULL) {
   moduleServer(id, function(input, output, session) {
-    # Active target profile & seed for Live MRP mode
+    active_survey <- reactive({
+      sv <- input$survey_source %||% "sfl"
+      if (identical(sv, "piaac") && !is.null(newham_seed$piaac_cells)) "piaac" else "sfl"
+    })
+
+    active_estimand <- reactive({
+      est <- input$estimand %||% "pie"
+      if (est %in% c("pie", "ame", "att")) est else "pie"
+    })
+
+    estimand_short <- reactive({
+      switch(active_estimand(),
+        "pie" = "PIE / PAR",
+        "att" = "ATT",
+        "AME"
+      )
+    })
+
+    observeEvent(input$survey_source, {
+      sv    <- active_survey()
+      cur_m <- isolate(input$strat_metric) %||% "Health Literacy"
+      cur_c <- isolate(input$mrp_scatter_cov) %||% "qualification"
+
+      if (identical(sv, "piaac")) {
+        m_choices <- c(
+          "Health Literacy (Below L2)"   = "Health Literacy",
+          "Numeracy (Below L1)"          = "Numeracy",
+          "Both Outcomes (Side-by-Side)" = "All"
+        )
+        c_choices <- setNames(PIAAC_OBSERVED_VARS, vapply(PIAAC_OBSERVED_VARS, format_covariate_label, character(1)))
+      } else {
+        m_choices <- c(
+          "Health Literacy (Below L2)"  = "Health Literacy",
+          "Numeracy (Below L1)"         = "Numeracy",
+          "ICT Literacy (Below EL3)"    = "ICT Literacy",
+          "All Outcomes (Side-by-Side)" = "All"
+        )
+        c_choices <- setNames(IPF_NON_IMD_VARS, vapply(IPF_NON_IMD_VARS, format_covariate_label, character(1)))
+      }
+      updateSelectInput(session, "strat_metric",    choices = m_choices, selected = if (cur_m %in% m_choices) cur_m else "Health Literacy")
+      updateSelectInput(session, "mrp_scatter_cov", choices = c_choices, selected = if (cur_c %in% c_choices) cur_c else "qualification")
+    }, ignoreInit = TRUE)
+
     mrp_target <- reactive({
       if (identical(input$strat_la, "Use Custom Population Profile")) {
         prof <- custom_profile$inputs()
@@ -180,38 +266,73 @@ mod_stratified_server <- function(id, las, hl_data_env, custom_profile, newham_s
       list(profile = prof, seed = seed)
     })
 
-    # Live MRP-ATE computation (supports single outcome or all 3 outcomes simultaneously)
-    compute_live_ame <- function(metric_key) {
-      tgt  <- mrp_target()
-      mode <- input$corr_mode %||% "ipf"
-      if (identical(mode, "ipf") && !is.null(tgt$seed)) {
-        compute_ame_ipf(profile = tgt$profile, metric = metric_key, seed_obj = tgt$seed)
+    compute_live_ame <- function(metric_key, stratum_var = NULL) {
+      tgt      <- mrp_target()
+      mode     <- input$corr_mode %||% "ipf"
+      sv       <- active_survey()
+      est      <- active_estimand()
+      mod_only <- isTRUE(input$modifiable_only)
+
+      if (!is.null(tgt$seed)) {
+        compute_ame_ipf(
+          profile         = tgt$profile,
+          metric          = metric_key,
+          seed_obj        = tgt$seed,
+          survey          = sv,
+          corr_mode       = mode,
+          stratum_var     = stratum_var,
+          estimand        = est,
+          modifiable_only = mod_only
+        )
       } else {
-        compute_ame_11(profile = tgt$profile, metric = metric_key, stan_bundle = stan_bundle)
+        compute_ame_11(
+          profile         = tgt$profile,
+          metric          = metric_key,
+          stan_bundle     = stan_bundle,
+          survey          = sv,
+          stratum_var     = stratum_var,
+          estimand        = est,
+          modifiable_only = mod_only
+        )
       }
     }
 
     live_ame_single <- reactive({
       m <- input$strat_metric %||% "Health Literacy"
       if (identical(m, "All")) m <- "Health Literacy"
-      compute_live_ame(m)
+      if (identical(active_survey(), "piaac") && identical(m, "ICT Literacy")) m <- "Health Literacy"
+      compute_live_ame(m, stratum_var = NULL)
+    })
+
+    live_ame_stratified <- reactive({
+      m  <- input$strat_metric %||% "Health Literacy"
+      if (identical(m, "All")) m <- "Health Literacy"
+      if (identical(active_survey(), "piaac") && identical(m, "ICT Literacy")) m <- "Health Literacy"
+      st <- input$live_stratum_var %||% "Overall"
+      compute_live_ame(m, stratum_var = st)
     })
 
     live_ame_all <- reactive({
-      bind_rows(
-        compute_live_ame("Health Literacy"),
-        compute_live_ame("Numeracy"),
-        compute_live_ame("ICT Literacy")
-      )
+      if (identical(active_survey(), "piaac")) {
+        bind_rows(
+          compute_live_ame("Health Literacy"),
+          compute_live_ame("Numeracy")
+        )
+      } else {
+        bind_rows(
+          compute_live_ame("Health Literacy"),
+          compute_live_ame("Numeracy"),
+          compute_live_ame("ICT Literacy")
+        )
+      }
     })
 
     output$card_title <- renderUI({
       if (identical(input$data_source, "mrp")) {
-        m_lbl <- if (identical(input$strat_metric, "All")) "All Three Outcomes" else (input$strat_metric %||% "Health Literacy")
-        tags$span(
-          paste("Live MRP-ATE & SUCRA —", m_lbl),
-          data_provenance_badge("census_mrp")
-        )
+        sv    <- active_survey()
+        m_lbl <- if (identical(input$strat_metric, "All")) "All Outcomes" else (input$strat_metric %||% "Health Literacy")
+        badge <- if (identical(sv, "piaac")) data_provenance_badge("piaac_mrp") else data_provenance_badge("census_mrp")
+        tags$span(paste0("Live Stan ", estimand_short(), " & SUCRA — ", m_lbl), badge)
       } else {
         tags$span("Newham Raw Stan Posterior Draws (ICT)", data_provenance_badge("study"))
       }
@@ -219,11 +340,16 @@ mod_stratified_server <- function(id, las, hl_data_env, custom_profile, newham_s
 
     output$forest_subtitle <- renderText({
       if (identical(input$data_source, "mrp")) {
-        mode_txt <- if (identical(input$corr_mode %||% "ipf", "ipf")) "cell-level IPF MRP" else "independent-marginal MRP"
-        paste0(
-          "Calculated live via ", mode_txt, " equations for ", input$strat_la,
-          ". Negative MRP-ATE = improvement (lower P(Low Literacy)); Positive = worsening."
+        mode_txt <- if (identical(input$corr_mode %||% "ipf", "ipf")) "cell-level IPF MRP" else "cell-level independent MRP"
+        sv_txt   <- if (identical(active_survey(), "piaac")) "PIAAC 2023" else "SfL 2011"
+        st       <- input$live_stratum_var %||% "Overall"
+        st_txt   <- if (!identical(st, "Overall")) paste0(" stratified by ", format_covariate_label(st)) else ""
+        est_desc <- switch(active_estimand(),
+          "pie" = "Population Intervention Effect (PIE / PAR = Local Share x ATT) — actual local population prevalence reduction if disadvantaged residents shifted to reference level",
+          "att" = "Average Treatment Effect on the Treated (ATT) — per-person effect among residents currently in the disadvantaged subgroup",
+          "Average Marginal Effect (AME / ATE) — universal per-person 0->1 contrast across the whole population"
         )
+        paste0(est_desc, " (", mode_txt, ", ", sv_txt, ", ", input$strat_la, st_txt, "). Negative = improvement.")
       } else {
         "Raw 20-draw Stan posterior ICT AMEs from data/healthliteracy_data.rda (empty Newham IMD deciles 7-9 excluded). Negative = improvement."
       }
@@ -232,7 +358,11 @@ mod_stratified_server <- function(id, las, hl_data_env, custom_profile, newham_s
     output$sucra_subtitle <- renderText({
       if (identical(input$data_source, "mrp")) {
         m_lbl <- if (identical(input$strat_metric, "All")) "Health Literacy (select an individual outcome to switch)" else input$strat_metric
-        paste0("Rankogram P(Rank <= r) ranked across ALL 12 live MRP-ATE contrasts by |MRP-ATE|, with exact SUCRA (%) and E[rank] for ", m_lbl, " in ", input$strat_la, ".")
+        n_c   <- nrow(live_ame_single())
+        paste0(
+          "Rankogram P(Rank <= r) ranked across all ", n_c, " live ", estimand_short(),
+          " contrasts by |effect|, with exact SUCRA (%) and E[rank] for ", m_lbl, " in ", input$strat_la, "."
+        )
       } else {
         "Rankogram P(Rank <= r) and exact SUCRA (%) / E[rank] computed directly from the 20 raw Stan ICT posterior draws across all valid covariates."
       }
@@ -241,24 +371,22 @@ mod_stratified_server <- function(id, las, hl_data_env, custom_profile, newham_s
     output$scatter_subtitle <- renderText({
       if (identical(input$data_source, "mrp")) {
         m_lbl <- if (identical(input$strat_metric, "All")) "Health Literacy" else input$strat_metric
-        paste0("Cell-level P(Low ", m_lbl, ") weighted sample from the 3,072 raked MRP cells for ", input$strat_la, " with exact post-stratified category means (red).")
+        paste0("Cell-level P(Low ", m_lbl, ") weighted sample from the 3,072 MRP cells for ", input$strat_la, " with exact post-stratified category means (red).")
       } else {
         "Raw Bayesian posterior draws of P(Low ICT Literacy) from strat_ame_data with red markers and gradient line connecting category means."
       }
     })
 
-    # Shared Rankogram + SUCRA reactive for both plot and table
     rankogram_res <- reactive({
       if (identical(input$data_source, "mrp")) {
         df_dyn <- live_ame_single()
-        r_max  <- input$dyn_max_rank %||% 4L
+        r_max  <- min(as.integer(input$dyn_max_rank %||% 4L), nrow(df_dyn))
         compute_rankogram_and_sucra(df_dyn, max_rank = r_max, min_cum_prob = 0.25)
       } else {
-        r_max <- input$sucra_top_k %||% 4L
+        r_max   <- input$sucra_top_k %||% 4L
         raw_suc <- summarise_rda_sucra(hl_data_env, max_rank = r_max)
         if (nrow(raw_suc) == 0) return(list(curves = data.frame(), summary = data.frame()))
 
-        # Build summary table across all valid terms
         overall_ame <- summarise_rda_ame(hl_data_env, "Overall") |>
           select(Term = Variable, AME)
         sum_df <- raw_suc |>
@@ -288,21 +416,54 @@ mod_stratified_server <- function(id, las, hl_data_env, custom_profile, newham_s
     output$forest_plot <- renderPlotly({
       if (identical(input$data_source, "mrp")) {
         out_sel <- input$strat_metric %||% "Health Literacy"
+        st_var  <- input$live_stratum_var %||% "Overall"
+        est_lbl <- estimand_short()
+
+        if (!identical(st_var, "Overall")) {
+          df_st <- live_ame_stratified()
+          req(nrow(df_st) > 0)
+          ord_v <- df_st |> group_by(Variable) |> summarise(m = mean(AME), .groups = "drop") |> arrange(m) |> pull(Variable)
+          df_st$Variable <- factor(df_st$Variable, levels = ord_v)
+
+          p <- ggplot(df_st, aes(
+            x      = Variable,
+            y      = AME,
+            colour = Stratum,
+            text   = paste0(Variable, " (", Stratum, ")<br>", est_lbl, ": ", AME, " [", Lower, ", ", Upper, "]",
+                            "<br>Subgroup Eligible Share: ", Eligible_Share_Pct, "%")
+          )) +
+            geom_hline(yintercept = 0, linetype = "dashed", color = KE_PALETTE$danger, linewidth = 0.8) +
+            geom_linerange(aes(ymin = Lower, ymax = Upper), position = position_dodge(width = 0.55), linewidth = 0.95) +
+            geom_point(position = position_dodge(width = 0.55), size = 2.8) +
+            coord_flip() +
+            scale_color_manual(values = c(KE_PALETTE$primary, KE_PALETTE$info, KE_PALETTE$success, KE_PALETTE$warning)) +
+            labs(
+              title = paste0("Subgroup-Stratified ", est_lbl, " (", df_st$Metric[1], ") by ", format_covariate_label(st_var), " — ", input$strat_la),
+              x     = NULL,
+              y     = paste0(est_lbl, ": Change in P(Low ", df_st$Metric[1], ") [Negative = Better]")
+            ) +
+            theme_ke(base_size = 10)
+
+          return(style_plotly(p, tooltip = "text"))
+        }
 
         if (identical(out_sel, "All")) {
           df_all <- live_ame_all()
           order_vars <- df_all |>
-            filter(Metric == "Health Literacy") |>
-            arrange(AME) |>
+            group_by(Variable) |>
+            summarise(m = mean(AME), .groups = "drop") |>
+            arrange(m) |>
             pull(Variable)
           df_all$Variable <- factor(df_all$Variable, levels = rev(order_vars))
-          df_all$Metric   <- factor(df_all$Metric, levels = c("Health Literacy", "Numeracy", "ICT Literacy"))
+          m_lvls <- if (identical(active_survey(), "piaac")) c("Health Literacy", "Numeracy") else c("Health Literacy", "Numeracy", "ICT Literacy")
+          df_all$Metric <- factor(df_all$Metric, levels = m_lvls)
 
           p <- ggplot(df_all, aes(
             x      = Variable,
             y      = AME,
             colour = Metric,
-            text   = paste0(Variable, " (", Metric, ")<br>MRP-ATE: ", AME, " [", Lower, ", ", Upper, "]")
+            text   = paste0(Variable, " (", Metric, ")<br>", est_lbl, ": ", AME, " [", Lower, ", ", Upper, "]",
+                            "<br>Local Eligible Share: ", Eligible_Share_Pct, "%")
           )) +
             geom_hline(yintercept = 0, linetype = "dashed", color = KE_PALETTE$danger, linewidth = 0.8) +
             geom_linerange(aes(ymin = Lower, ymax = Upper), position = position_dodge(width = 0.65), linewidth = 0.9) +
@@ -314,9 +475,9 @@ mod_stratified_server <- function(id, las, hl_data_env, custom_profile, newham_s
               "ICT Literacy"    = KE_PALETTE$danger
             )) +
             labs(
-              title = paste0("Live MRP-ATE Across All Three Outcomes — ", input$strat_la),
+              title = paste0("Live Stan ", est_lbl, " Across Outcomes — ", input$strat_la),
               x     = NULL,
-              y     = "Change in P(Low Health Literacy) [Negative = Better]"
+              y     = paste0(est_lbl, ": Change in P(Low Literacy) [Negative = Better]")
             ) +
             theme_ke(base_size = 10)
 
@@ -329,10 +490,11 @@ mod_stratified_server <- function(id, las, hl_data_env, custom_profile, newham_s
             x      = Variable,
             y      = AME,
             colour = Category,
-            text   = paste0(Variable, " (", Category, ")<br>MRP-ATE: ", AME, " [", Lower, ", ", Upper, "]")
+            text   = paste0(Variable, " (", Category, ")<br>", est_lbl, ": ", AME, " [", Lower, ", ", Upper, "]",
+                            "<br>Local Eligible Share: ", Eligible_Share_Pct, "%")
           )) +
             geom_hline(yintercept = 0, linetype = "dashed", color = KE_PALETTE$danger, linewidth = 0.8) +
-            geom_errorbar(aes(ymin = Lower, ymax = Upper), width = 0.2, linewidth = 0.9) +
+            geom_linerange(aes(ymin = Lower, ymax = Upper), linewidth = 0.9) +
             geom_point(size = 3.2) +
             coord_flip() +
             scale_color_manual(values = c(
@@ -342,9 +504,9 @@ mod_stratified_server <- function(id, las, hl_data_env, custom_profile, newham_s
               "Income, Housing & IMD" = KE_PALETTE$success
             )) +
             labs(
-              title = paste0("Live MRP-ATE: Low ", out_sel, " — ", input$strat_la),
+              title = paste0("Live Stan ", est_lbl, ": Low ", df_ame$Metric[1], " — ", input$strat_la),
               x     = NULL,
-              y     = paste0("Change in P(Low ", out_sel, ") [Negative = Better]")
+              y     = paste0(est_lbl, ": Change in P(Low ", df_ame$Metric[1], ") [Negative = Better]")
             ) +
             theme_ke(base_size = 10)
 
@@ -384,14 +546,14 @@ mod_stratified_server <- function(id, las, hl_data_env, custom_profile, newham_s
       }
     })
 
-    # 2. Rankogram (Cumulative Rank Probability Plot) + SUCRA Table
+    # 2. Rankogram + SUCRA Table
     output$sucra_plot <- renderPlotly({
       rk <- rankogram_res()
       req(nrow(rk$curves) > 0)
 
       title_txt <- if (identical(input$data_source, "mrp")) {
         m_lbl <- if (identical(input$strat_metric, "All")) "Health Literacy" else input$strat_metric
-        paste0("Live MRP Rankogram — ", m_lbl, " (", input$strat_la, ")")
+        paste0("Live Stan ", estimand_short(), " Rankogram — ", m_lbl, " (", input$strat_la, ")")
       } else {
         "Raw Stan ICT Posterior Draws: Rankogram"
       }
@@ -410,7 +572,7 @@ mod_stratified_server <- function(id, las, hl_data_env, custom_profile, newham_s
         ylim(0, 1.02) +
         labs(
           title = title_txt,
-          x     = "Rank r (1 = Largest |MRP-ATE| Determinant across ALL Covariates)",
+          x     = paste0("Rank r (1 = Largest |", if (identical(input$data_source, "mrp")) estimand_short() else "AME", "| Determinant)"),
           y     = "Cumulative Probability P(Rank <= r)"
         ) +
         theme_ke(base_size = 10)
@@ -421,16 +583,30 @@ mod_stratified_server <- function(id, las, hl_data_env, custom_profile, newham_s
     output$sucra_table <- renderTable({
       rk <- rankogram_res()
       req(nrow(rk$summary) > 0)
-      rk$summary |>
-        transmute(
-          Determinant = Term,
-          `MRP-ATE`   = sprintf("%+.3f", AME),
-          `SUCRA (%)` = SUCRA_pct,
-          `E[rank]`   = E_rank
-        )
+      if ("Eligible_Share_Pct" %in% names(rk$summary) && identical(input$data_source, "mrp")) {
+        est_col <- estimand_short()
+        out <- rk$summary |>
+          transmute(
+            Determinant   = Term,
+            `Share (%)`   = sprintf("%.1f%%", Eligible_Share_Pct),
+            Effect        = sprintf("%+.3f", AME),
+            `SUCRA (%)`   = SUCRA_pct,
+            `E[rank]`     = E_rank
+          )
+        names(out)[3] <- est_col
+        out
+      } else {
+        rk$summary |>
+          transmute(
+            Determinant = Term,
+            `MRP-ATE`   = sprintf("%+.3f", AME),
+            `SUCRA (%)` = SUCRA_pct,
+            `E[rank]`   = E_rank
+          )
+      }
     }, striped = TRUE, hover = TRUE, bordered = FALSE, spacing = "xs", width = "100%")
 
-    # 3. Category Scatter Plot (Live MRP raked cells OR raw Stan ICT draws)
+    # 3. Category Scatter Plot
     output$scatter_plot <- renderPlotly({
       if (identical(input$data_source, "mrp")) {
         tgt    <- mrp_target()
@@ -443,7 +619,9 @@ mod_stratified_server <- function(id, las, hl_data_env, custom_profile, newham_s
           profile   = tgt$profile,
           metric    = metric,
           covariate = cov_k,
-          seed_obj  = seed_o
+          seed_obj  = seed_o,
+          survey    = active_survey(),
+          corr_mode = input$corr_mode %||% "ipf"
         )
         req(nrow(sc$draws) > 0)
 

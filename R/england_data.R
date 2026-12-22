@@ -1,6 +1,8 @@
 # R/england_data.R
 # Official ONS 2021 Local Authority Boundaries + Real Census 2021 / IoD 2019 Covariates
-# Computes both Independent-Marginal MRP and Newham-Correlation IPF Cell-Level MRP per LA.
+# Supports both Skills for Life 2011 (11 covariates) and OECD PIAAC 2023 (6 observed covariates),
+# computing both IPF Cell-Level MRP and Exact Cell-Level Independent MRP per LA,
+# with fast startup loading from inst/england_la_mrp_cache_2021.rds.
 
 library(dplyr)
 library(sf)
@@ -15,32 +17,22 @@ load_healthliteracy_data <- function(rda_path = "data/healthliteracy_data.rda") 
 }
 
 #' Read simplified ONS December 2021 English Local Authority polygons (309 LAs, WGS84)
-read_england_lad_sf <- function(rds_path = "inst/england_lad_2021_simplified.rds",
-                                fallback_rds = "inst/england_lad_simplified.rds",
-                                geojson_path = "inst/england_lad.geojson",
-                                simplify_tolerance = 250) {
-  if (file.exists(rds_path)) {
-    return(readRDS(rds_path))
+read_england_lad_sf <- function(rds_path = "inst/england_lad_2021_simplified.rds") {
+  if (!file.exists(rds_path)) {
+    stop("Spatial LAD file not found at ", rds_path,
+         ". Run data-raw/build_england_census_2021.R to generate it.")
   }
-  if (file.exists(fallback_rds)) {
-    return(readRDS(fallback_rds))
-  }
-  if (!file.exists(geojson_path)) {
-    stop("No spatial LAD file found at ", rds_path, " or ", geojson_path)
-  }
-  sf::read_sf(geojson_path) |>
-    sf::st_transform(27700) |>
-    sf::st_simplify(dTolerance = simplify_tolerance, preserveTopology = TRUE) |>
-    sf::st_transform(4326) |>
-    sf::st_make_valid()
+  readRDS(rds_path)
 }
 
 #' Format popup HTML vector comparing each LA against the England mean
-build_la_popups <- function(la_name, region, hln, hl, num, ict, dep_decile, imd_score, mode_label) {
+build_la_popups <- function(la_name, region, hln, hl, num, ict, dep_decile, imd_score,
+                            mode_label, survey = "sfl") {
   mean_hln <- round(mean(hln, na.rm = TRUE), 1)
   mean_hl  <- round(mean(hl,  na.rm = TRUE), 1)
   mean_num <- round(mean(num, na.rm = TRUE), 1)
-  mean_ict <- round(mean(ict, na.rm = TRUE), 1)
+  has_ict  <- !all(is.na(ict))
+  mean_ict <- if (has_ict) round(mean(ict, na.rm = TRUE), 1) else NA_real_
 
   esc <- htmltools::htmlEscape
   fmt_diff <- function(val, ref) {
@@ -48,6 +40,12 @@ build_la_popups <- function(la_name, region, hln, hl, num, ict, dep_decile, imd_
     if (d > 0) paste0("<span style='color:#C0392B;'>+", d, " pp above mean (worse)</span>")
     else if (d < 0) paste0("<span style='color:#1E8449;'>", d, " pp below mean (better)</span>")
     else "<span style='color:#5D6D7E;'>at England mean</span>"
+  }
+
+  ict_line <- if (has_ict) {
+    paste0("<div><b>Low ICT Literacy (EL3):</b> ", ict, "% <span style='color:#5D6D7E;'>(Mean: ", mean_ict, "%)</span></div>")
+  } else {
+    "<div style='color:#7F8C8D; font-size:0.85em;'><b>Low ICT Literacy:</b> Not measured in PIAAC 2023</div>"
   }
 
   paste0(
@@ -59,7 +57,7 @@ build_la_popups <- function(la_name, region, hln, hl, num, ict, dep_decile, imd_
     "<div style='font-size:0.85em; margin-bottom:4px;'>", vapply(hln, fmt_diff, character(1), ref = mean_hln), "</div>",
     "<div><b>Low Health Literacy (L2):</b> ", hl, "% <span style='color:#5D6D7E;'>(Mean: ", mean_hl, "%)</span></div>",
     "<div><b>Low Numeracy (L1):</b> ", num, "% <span style='color:#5D6D7E;'>(Mean: ", mean_num, "%)</span></div>",
-    "<div><b>Low ICT Literacy (EL3):</b> ", ict, "% <span style='color:#5D6D7E;'>(Mean: ", mean_ict, "%)</span></div>",
+    ict_line,
     "<div style='margin-top:5px; padding-top:4px; border-top:1px solid #EAECEE; color:#5D6D7E; font-size:0.82em;'>",
     "IMD Decile: ", dep_decile, "/10 (Score ", imd_score, ") &middot; <em>", esc(mode_label), "</em>",
     "</div></div>"
@@ -67,15 +65,13 @@ build_la_popups <- function(la_name, region, hln, hl, num, ict, dep_decile, imd_
 }
 
 #' Compute MRP estimates for every English LA from real ONS Census 2021 + IoD 2019 covariates
-#'
-#' @param g sf object with LAD21CD/LAD21NM polygons
-#' @param cov_path Path to inst/england_la_covariates_2021.rds
-#' @param joint_seed Optional seed object from build_newham_joint_seed() for cell-level IPF MRP
-#' @param stan_bundle Optional Stan posterior bundle from load_stan_posterior()
+#' for a chosen training survey ("sfl" or "piaac")
 build_england_la_table <- function(g,
                                    cov_path = "inst/england_la_covariates_2021.rds",
                                    joint_seed = NULL,
-                                   stan_bundle = NULL) {
+                                   stan_bundle = NULL,
+                                   survey = c("sfl", "piaac")) {
+  survey <- match.arg(survey)
   if (!file.exists(cov_path)) {
     stop("Census 2021 + IMD 2019 covariate file not found at ", cov_path,
          ". Run data-raw/build_england_census_2021.R to generate it.")
@@ -140,19 +136,26 @@ build_england_la_table <- function(g,
       imd_score    = joined$imd_score[i]
     )
 
-    pred <- predict_profile_11(prof, stan_bundle = stan_bundle)
-    low_hl[i]  <- pred$health_literacy
-    low_hln[i] <- pred$hln_combined
-    low_num[i] <- pred$numeracy
-    low_ict[i] <- pred$ict_literacy
-
     if (use_ipf) {
-      pred_ipf   <- predict_profile_ipf(prof, joint_seed, point_only = TRUE)
+      # Cell-level Independent product weights (exact, zero Jensen bias, fast point_only)
+      pred_ind   <- predict_profile_ipf(prof, joint_seed, point_only = TRUE, survey = survey, corr_mode = "independent")
+      low_hl[i]  <- pred_ind$health_literacy
+      low_hln[i] <- pred_ind$hln_combined
+      low_num[i] <- pred_ind$numeracy
+      low_ict[i] <- pred_ind$ict_literacy
+
+      # Cell-level IPF raked weights using Newham correlation seed
+      pred_ipf   <- predict_profile_ipf(prof, joint_seed, point_only = TRUE, survey = survey, corr_mode = "ipf")
       ipf_hl[i]  <- pred_ipf$health_literacy
       ipf_hln[i] <- pred_ipf$hln_combined
       ipf_num[i] <- pred_ipf$numeracy
       ipf_ict[i] <- pred_ipf$ict_literacy
     } else {
+      pred <- predict_profile_11(prof, stan_bundle = stan_bundle, survey = survey, point_only = TRUE)
+      low_hl[i]  <- pred$health_literacy
+      low_hln[i] <- pred$hln_combined
+      low_num[i] <- pred$numeracy
+      low_ict[i] <- pred$ict_literacy
       ipf_hl[i]  <- low_hl[i]
       ipf_hln[i] <- low_hln[i]
       ipf_num[i] <- low_num[i]
@@ -161,55 +164,58 @@ build_england_la_table <- function(g,
   }
 
   imd_rounded <- round(as.numeric(joined$imd_score), 1)
+  survey_tag  <- if (identical(survey, "piaac")) "PIAAC 2023 Stan MCMC" else "SfL 2011 Stan MCMC"
 
   df <- data.frame(
-    la_code            = joined$la_code,
-    la_name            = joined$la_name,
-    region             = joined$region,
-    lat                = joined$lat,
-    lng                = joined$lng,
-    population         = as.numeric(joined$population),
-    # Independent-marginal MRP columns
-    health_lit_pct     = low_hl,
-    hl_num_combined    = low_hln,
-    it_lit_pct         = low_ict,
-    numeracy_pct       = low_num,
-    # IPF cell-level MRP columns (using Newham NRS+LFS 3,072-cell correlation seed)
+    la_code             = joined$la_code,
+    la_name             = joined$la_name,
+    region              = joined$region,
+    lat                 = joined$lat,
+    lng                 = joined$lng,
+    population          = as.numeric(joined$population),
+    # Cell-level Independent-marginal MRP columns
+    health_lit_pct      = low_hl,
+    hl_num_combined     = low_hln,
+    it_lit_pct          = low_ict,
+    numeracy_pct        = low_num,
+    # Cell-level IPF MRP columns (Newham NRS+LFS 3,072-cell correlation seed)
     ipf_health_lit_pct  = ipf_hl,
     ipf_hl_num_combined = ipf_hln,
     ipf_it_lit_pct      = ipf_ict,
     ipf_numeracy_pct    = ipf_num,
-    deprivation_decile = as.integer(joined$dep_decile),
-    imd_score          = imd_rounded,
-    # Retain real Census 2021 + IoD 2019 covariates per LA
-    pct_female         = joined$pct_female,
-    pct_age_45plus     = joined$pct_age_45plus,
-    pct_white          = joined$pct_white,
-    pct_uk_born        = joined$pct_uk_born,
-    pct_english_lang   = joined$pct_english_lang,
-    pct_qual_high      = joined$pct_qual_high,
-    pct_working        = joined$pct_working,
-    job_higher         = joined$job_higher,
-    job_interm         = joined$job_interm,
-    job_lower          = joined$job_lower,
-    job_other          = joined$job_other,
-    pct_own_home       = joined$pct_own_home,
-    inc_low            = joined$inc_low,
-    inc_high           = joined$inc_high,
-    inc_other          = joined$inc_other,
-    profile_source     = rep("ONS Census 2021 + IoD 2019", n),
-    stringsAsFactors   = FALSE
+    deprivation_decile  = as.integer(joined$dep_decile),
+    imd_score           = imd_rounded,
+    pct_female          = joined$pct_female,
+    pct_age_45plus      = joined$pct_age_45plus,
+    pct_white           = joined$pct_white,
+    pct_uk_born         = joined$pct_uk_born,
+    pct_english_lang    = joined$pct_english_lang,
+    pct_qual_high       = joined$pct_qual_high,
+    pct_working         = joined$pct_working,
+    job_higher          = joined$job_higher,
+    job_interm          = joined$job_interm,
+    job_lower           = joined$job_lower,
+    job_other           = joined$job_other,
+    pct_own_home        = joined$pct_own_home,
+    inc_low             = joined$inc_low,
+    inc_high            = joined$inc_high,
+    inc_other           = joined$inc_other,
+    survey_source       = rep(survey, n),
+    profile_source      = rep("ONS Census 2021 + IoD 2019", n),
+    stringsAsFactors    = FALSE
   )
 
   df$popup_text <- build_la_popups(
     df$la_name, df$region, df$hl_num_combined, df$health_lit_pct,
     df$numeracy_pct, df$it_lit_pct, df$deprivation_decile, df$imd_score,
-    mode_label = "ONS Census 2021 + IoD 2019 (Independent Marginals)"
+    mode_label = paste0(survey_tag, " · Cell-Level Independent Marginals"),
+    survey = survey
   )
   df$ipf_popup_text <- build_la_popups(
     df$la_name, df$region, df$ipf_hl_num_combined, df$ipf_health_lit_pct,
     df$ipf_numeracy_pct, df$ipf_it_lit_pct, df$deprivation_decile, df$imd_score,
-    mode_label = "Census 2021 + IoD 2019 (IPF w/ Newham Survey Correlation Seed)"
+    mode_label = paste0(survey_tag, " · IPF (Newham Correlation Seed)"),
+    survey = survey
   )
 
   df
@@ -251,22 +257,60 @@ extract_la_profile <- function(la_row) {
   )
 }
 
-#' Load spatial polygons and real Census 2021 + IoD 2019 MRP LA dataset in a single read
+#' Load spatial polygons and precomputed (or live-computed) 309-LA MRP tables for SfL & PIAAC
 load_england_spatial_data <- function(rds_path = "inst/england_lad_2021_simplified.rds",
                                       cov_path = "inst/england_la_covariates_2021.rds",
-                                      geojson_path = "inst/england_lad.geojson",
+                                      cache_path = "inst/england_la_mrp_cache_2021.rds",
                                       joint_seed = NULL,
-                                      stan_bundle = NULL) {
-  g <- read_england_lad_sf(rds_path = rds_path, geojson_path = geojson_path)
-  la_df <- build_england_la_table(
+                                      stan_bundle = NULL,
+                                      use_cache = TRUE) {
+  g <- read_england_lad_sf(rds_path = rds_path)
+
+  if (isTRUE(use_cache) && !is.null(cache_path) && file.exists(cache_path)) {
+    cached <- readRDS(cache_path)
+    if (is.list(cached) && all(c("sfl", "piaac") %in% names(cached)) &&
+        nrow(cached$sfl) == nrow(g) && nrow(cached$piaac) == nrow(g)) {
+      sf_sfl   <- sf::st_sf(cached$sfl,   geometry = sf::st_geometry(g))
+      sf_piaac <- sf::st_sf(cached$piaac, geometry = sf::st_geometry(g))
+      return(list(
+        las           = cached$sfl,
+        sf            = sf_sfl,
+        las_by_survey = list(sfl = cached$sfl, piaac = cached$piaac),
+        sf_by_survey  = list(sfl = sf_sfl,     piaac = sf_piaac),
+        from_cache    = TRUE
+      ))
+    }
+  }
+
+  la_sfl <- build_england_la_table(
     g,
     cov_path    = cov_path,
     joint_seed  = joint_seed,
-    stan_bundle = stan_bundle
+    stan_bundle = stan_bundle,
+    survey      = "sfl"
   )
+  la_piaac <- if (!is.null(stan_bundle$draws_piaac) || (!is.null(joint_seed) && !is.null(joint_seed$piaac_cells))) {
+    build_england_la_table(
+      g,
+      cov_path    = cov_path,
+      joint_seed  = joint_seed,
+      stan_bundle = stan_bundle,
+      survey      = "piaac"
+    )
+  } else {
+    NULL
+  }
 
-  sf_out <- sf::st_sf(la_df, geometry = sf::st_geometry(g))
-  list(las = la_df, sf = sf_out)
+  sf_sfl   <- sf::st_sf(la_sfl, geometry = sf::st_geometry(g))
+  sf_piaac <- if (!is.null(la_piaac)) sf::st_sf(la_piaac, geometry = sf::st_geometry(g)) else NULL
+
+  list(
+    las           = la_sfl,
+    sf            = sf_sfl,
+    las_by_survey = list(sfl = la_sfl, piaac = la_piaac),
+    sf_by_survey  = list(sfl = sf_sfl, piaac = sf_piaac),
+    from_cache    = FALSE
+  )
 }
 
 #' Backward-compatible wrapper: tabular data for all English Local Authorities

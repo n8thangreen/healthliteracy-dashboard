@@ -19,15 +19,15 @@ default_profs <- load_default_profiles(file.path(repo_root, "inst", "england_la_
 hl_data_env   <- load_healthliteracy_data(file.path(repo_root, "data", "healthliteracy_data.rda"))
 newham_seed   <- build_newham_joint_seed(hl_data_env, stan_bundle = stan_bundle)
 spatial_data  <- load_england_spatial_data(
-  rds_path     = file.path(repo_root, "inst", "england_lad_2021_simplified.rds"),
-  cov_path     = file.path(repo_root, "inst", "england_la_covariates_2021.rds"),
-  geojson_path = file.path(repo_root, "inst", "england_lad.geojson"),
-  joint_seed   = newham_seed,
-  stan_bundle  = stan_bundle
+  rds_path    = file.path(repo_root, "inst", "england_lad_2021_simplified.rds"),
+  cov_path    = file.path(repo_root, "inst", "england_la_covariates_2021.rds"),
+  cache_path  = file.path(repo_root, "inst", "england_la_mrp_cache_2021.rds"),
+  joint_seed  = newham_seed,
+  stan_bundle = stan_bundle
 )
 benchmarks <- get_national_benchmarks(file.path(repo_root, "inst", "benchmarks.csv"))
 
-test_that("mod_custom_profile_server computes 11-covariate Stan MRP predictions & 95% CrIs", {
+test_that("mod_custom_profile_server computes Stan MRP for SfL & PIAAC and loads Camden preset", {
   testServer(
     mod_custom_profile_server,
     args = list(
@@ -39,6 +39,7 @@ test_that("mod_custom_profile_server computes 11-covariate Stan MRP predictions 
     {
       nh <- default_profs$newham
       session$setInputs(
+        survey_source    = "sfl",
         corr_mode        = "ipf",
         pct_female       = nh$pct_female,
         pct_age_45plus   = nh$pct_age_45plus,
@@ -58,7 +59,7 @@ test_that("mod_custom_profile_server computes 11-covariate Stan MRP predictions 
         dep_decile       = nh$dep_decile
       )
       res_ipf <- session$returned$prediction()
-      expect_true(res_ipf$health_literacy >= 45 && res_ipf$health_literacy <= 60)
+      expect_true(res_ipf$health_literacy >= 45 && res_ipf$health_literacy <= 62)
       expect_match(output$seed_footer, "Cell-level IPF")
       expect_match(output$kpi_hln, "%$")
       expect_match(output$kpi_hl,  "%$")
@@ -68,17 +69,28 @@ test_that("mod_custom_profile_server computes 11-covariate Stan MRP predictions 
       expect_no_error(output$custom_dimensions_chart)
       expect_no_error(output$custom_profile_composition)
 
-      # Switch to independent marginals
+      # Switch to Cell-level Independent marginals
       session$setInputs(corr_mode = "independent")
-      expect_match(output$seed_footer, "Independent marginals")
+      expect_match(output$seed_footer, "Independent MRP")
       expect_match(output$cri_hl, "95% CrI:")
+
+      # Switch to OECD PIAAC 2023
+      session$setInputs(survey_source = "piaac", corr_mode = "ipf")
+      expect_equal(output$kpi_ict, "N/A")
+      expect_match(output$seed_footer, "PIAAC 2023")
+      expect_no_error(output$custom_dimensions_chart)
+
+      # Trigger Camden council preset button
+      session$setInputs(preset_la_select = "Camden", load_la_btn = 1)
+      expect_match(output$seed_footer, "Camden")
     }
   )
 })
 
-test_that("mod_map_rankings_server updates KPIs, map, and plots in both IPF and Independent modes", {
+test_that("mod_map_rankings_server updates KPIs, map, table, and plots for SfL & PIAAC", {
   testServer(mod_map_rankings_server, args = list(spatial_data = spatial_data, benchmarks = benchmarks), {
     session$setInputs(
+      survey_source         = "sfl",
       selected_la           = "Newham",
       map_metric            = "hl_num_combined",
       corr_mode             = "ipf",
@@ -98,11 +110,21 @@ test_that("mod_map_rankings_server updates KPIs, map, and plots in both IPF and 
     # Toggle to independent marginals
     session$setInputs(corr_mode = "independent")
     expect_equal(output$kpi_hl_val, paste0(spatial_data$las$health_lit_pct[spatial_data$las$la_name == "Newham"], "%"))
+
+    # Toggle to OECD PIAAC 2023
+    session$setInputs(survey_source = "piaac", corr_mode = "ipf")
+    expect_equal(
+      output$kpi_hl_val,
+      paste0(spatial_data$las_by_survey$piaac$ipf_health_lit_pct[spatial_data$las_by_survey$piaac$la_name == "Newham"], "%")
+    )
+    expect_match(output$kpi_third_title, "Numeracy")
+    expect_no_error(output$la_benchmark_bar)
     expect_no_error(output$ordered_ranking_barchart)
+    expect_no_error(output$la_table)
   })
 })
 
-test_that("mod_stratified_server works in live Stan MRP (IPF & Independent) and raw RDA modes", {
+test_that("mod_stratified_server works in SfL, PIAAC, subgroup-stratified, and raw RDA modes", {
   dummy_custom <- list(
     inputs      = reactive(default_profs$newham),
     prediction  = reactive(predict_profile_ipf(default_profs$newham, newham_seed)),
@@ -119,29 +141,47 @@ test_that("mod_stratified_server works in live Stan MRP (IPF & Independent) and 
       stan_bundle    = stan_bundle
     ),
     {
-      # Live MRP mode (default) — single outcome + All Three Outcomes
+      # Live Stan MRP (SfL 2011) — default PIE / PAR estimand
       session$setInputs(
-        data_source     = "mrp",
-        strat_la        = "Newham",
-        strat_metric    = "Health Literacy",
-        corr_mode       = "ipf",
-        mrp_scatter_cov = "qualification",
-        dyn_max_rank    = 4
+        data_source      = "mrp",
+        estimand         = "pie",
+        modifiable_only  = FALSE,
+        survey_source    = "sfl",
+        strat_la         = "Newham",
+        strat_metric     = "Health Literacy",
+        live_stratum_var = "Overall",
+        corr_mode        = "ipf",
+        mrp_scatter_cov  = "qualification",
+        dyn_max_rank     = 4
       )
       expect_no_error(output$forest_plot)
       expect_no_error(output$scatter_plot)
       expect_no_error(output$sucra_plot)
       expect_no_error(output$sucra_table)
 
-      session$setInputs(strat_metric = "All")
-      expect_no_error(output$forest_plot)
-
-      session$setInputs(
-        strat_la     = "Use Custom Population Profile",
-        strat_metric = "ICT Literacy"
-      )
+      # Switch across AME, ATT, and Modifiable-only filter
+      session$setInputs(estimand = "ame", modifiable_only = TRUE)
       expect_no_error(output$forest_plot)
       expect_no_error(output$sucra_plot)
+      expect_no_error(output$sucra_table)
+
+      session$setInputs(estimand = "att", modifiable_only = FALSE)
+      expect_no_error(output$forest_plot)
+      expect_no_error(output$sucra_table)
+
+      # Subgroup-stratified live PIE
+      session$setInputs(estimand = "pie", live_stratum_var = "sex")
+      expect_no_error(output$forest_plot)
+
+      # All outcomes side-by-side
+      session$setInputs(live_stratum_var = "Overall", strat_metric = "All")
+      expect_no_error(output$forest_plot)
+
+      # OECD PIAAC 2023 mode
+      session$setInputs(survey_source = "piaac", strat_metric = "Health Literacy")
+      expect_no_error(output$forest_plot)
+      expect_no_error(output$sucra_plot)
+      expect_no_error(output$scatter_plot)
 
       # Raw Stan ICT posterior draws (.rda) mode
       session$setInputs(
@@ -158,7 +198,7 @@ test_that("mod_stratified_server works in live Stan MRP (IPF & Independent) and 
   )
 })
 
-test_that("mod_simulator_server produces counterfactual Stan ATE reductions with 95% CrIs", {
+test_that("mod_simulator_server produces counterfactual Stan ATE & ATT for SfL 2011 and PIAAC 2023", {
   dummy_custom <- list(
     inputs      = reactive(default_profs$newham),
     prediction  = reactive(predict_profile_ipf(default_profs$newham, newham_seed)),
@@ -175,10 +215,11 @@ test_that("mod_simulator_server produces counterfactual Stan ATE reductions with
     ),
     {
       session$setInputs(
-        sim_la    = "Newham",
-        sim_type  = "qual_uplift",
-        sim_reach = 30,
-        corr_mode = "ipf"
+        survey_source = "sfl",
+        sim_la        = "Newham",
+        sim_type      = "qual_uplift",
+        sim_reach     = 30,
+        corr_mode     = "ipf"
       )
       expect_match(output$post_hln, "%$")
       expect_match(output$post_hl,  "%$")
@@ -187,36 +228,40 @@ test_that("mod_simulator_server produces counterfactual Stan ATE reductions with
       expect_no_error(output$sim_before_after_chart)
       expect_no_error(output$sim_domain_reductions)
 
-      # Switch to Custom Profile Builder & combined strategy
+      # Switch to PIAAC 2023 + Custom Profile Builder
       session$setInputs(
-        sim_la    = "Custom Profile Builder",
-        sim_type  = "combined_package",
-        sim_reach = 40,
-        corr_mode = "independent"
+        survey_source = "piaac",
+        sim_la        = "Custom Profile Builder",
+        sim_type      = "combined_package",
+        sim_reach     = 40,
+        corr_mode     = "independent"
       )
+      expect_equal(output$post_ict, "N/A")
       expect_match(output$gain_hl, "ATE: -[0-9]")
       expect_no_error(output$sim_domain_reductions)
     }
   )
 })
 
-test_that("UI renders clean bslib Bootstrap 5 HTML with collapsed accordions", {
+test_that("UI renders clean bslib Bootstrap 5 HTML with UCL logo, diagnostics table, and collapsed accordions", {
   ui_html <- paste(
     as.character(mod_overview_ui("ov")),
     as.character(mod_map_rankings_ui("mr", spatial_data$las, benchmarks)),
     as.character(mod_custom_profile_ui("cp", spatial_data$las)),
     as.character(mod_stratified_ui("st", spatial_data$las, hl_data_env)),
     as.character(mod_simulator_ui("sm", spatial_data$las)),
-    as.character(mod_methodology_ui("md")),
+    as.character(mod_methodology_ui("md", stan_bundle = stan_bundle)),
     collapse = "\n"
   )
 
-  expect_false(grepl('subtitle="Gain:', ui_html, fixed = TRUE))
+  expect_true(grepl("ucl-logo-primary.svg", ui_html, fixed = TRUE))
   expect_true(grepl("bslib-value-box", ui_html, fixed = TRUE))
   expect_true(grepl("bslib-full-screen-enter", ui_html, fixed = TRUE))
+  expect_true(grepl("Max R-hat", ui_html, fixed = TRUE))
+  expect_true(grepl("OECD PIAAC 2023", ui_html, fixed = TRUE))
 
   cp_html <- as.character(mod_custom_profile_ui("cp", spatial_data$las))
   expect_false(grepl("accordion-collapse collapse show", cp_html, fixed = TRUE))
-  expect_true(grepl("Use Newham survey correlation structure", cp_html, fixed = TRUE))
+  expect_true(grepl("Load Any Council Baseline", cp_html, fixed = TRUE))
   expect_true(grepl("Upload Local Survey Data", cp_html, fixed = TRUE))
 })

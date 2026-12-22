@@ -1,4 +1,4 @@
 "survey","label","health_literacy","hl_num_combined","numeracy","ict_literacy","source"
 "sfl_2011","SfL 2011 (Weighted Survey)",43.4,59.9,49.1,9.4,"Computed directly from ONS Skills for Life 2011 survey microdata (rim-weighted)"
 "geodata_2021","GeoData England Mean (Census 2021)",38.7,58.3,49,9.4,"University of Southampton & NHS England Health Literacy GeoData (healthliteracy.geodata.uk); ICT from SfL 2011"
-"piaac_2023","OECD PIAAC (Mapped)",41.5,56.5,47.2,9.4,"OECD PIAAC Adult Competencies mapped to SfL thresholds (BIS Research Paper 81); ICT from SfL 2011"
+"piaac_2023","OECD PIAAC 2023 (Weighted Survey)",61.5,69.6,64.3,NA,"Computed directly from OECD PIAAC 2023 England microdata (SPFWT0-weighted, mapped to SfL L2/L1 thresholds; ICT not in PIAAC)"

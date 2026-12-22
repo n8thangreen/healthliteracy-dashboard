@@ -1,8 +1,8 @@
 # R/mrp_engine.R
-# Bayesian Stan Posterior MRP / AME / Counterfactual Intervention Engine
+# Bayesian Stan HMC/NUTS Posterior MRP / AME / Counterfactual Intervention Engine
 # Zero hardcoded regression slopes, intercepts, SE scales, or simulator magic multipliers:
-# all parameters load from inst/stan_posterior_draws.rds (n8thangreen/healthliteracy)
-# and default profiles derive dynamically from inst/england_la_covariates_2021.rds.
+# all parameters load from real Stan MCMC posterior draws in inst/stan_posterior_draws.rds
+# (fitted to ONS Skills for Life 2011 and OECD PIAAC 2023 England microdata).
 
 library(dplyr)
 library(tidyr)
@@ -28,7 +28,7 @@ normalize_weights <- function(weights, default = NULL) {
   w / total
 }
 
-#' Load real Bayesian Stan MCMC posterior draw bundle (250 draws x 3 SfL 2011 outcomes)
+#' Load real Bayesian Stan HMC/NUTS posterior draw bundle (SfL 2011 + PIAAC 2023)
 load_stan_posterior <- function(rds_path = "inst/stan_posterior_draws.rds") {
   if (!file.exists(rds_path)) {
     stop("Stan posterior draw bundle not found at ", rds_path,
@@ -74,7 +74,6 @@ load_default_profiles <- function(cov_path = "inst/england_la_covariates_2021.rd
   nh_row <- cov[cov$la_name == "Newham", , drop = FALSE]
   if (nrow(nh_row) == 0) nh_row <- cov[1, , drop = FALSE]
 
-  # Population-weighted England means across all 309 English Local Authorities
   w_pop <- as.numeric(cov$population)
   w_pop <- w_pop / sum(w_pop, na.rm = TRUE)
   wmean <- function(col) sum(as.numeric(cov[[col]]) * w_pop, na.rm = TRUE)
@@ -105,7 +104,7 @@ load_default_profiles <- function(cov_path = "inst/england_la_covariates_2021.rd
   )
 }
 
-# Lazy-initialized package-level cache (populated automatically from inst/*.rds)
+# Lazy-initialized package-level cache
 .MRP_CACHE <- new.env(parent = emptyenv())
 
 get_stan_bundle <- function(rds_path = NULL) {
@@ -134,8 +133,25 @@ get_default_profiles <- function(cov_path = NULL) {
   .MRP_CACHE$profiles
 }
 
+#' Lazy-cached 3,072-cell grid seed for exact cell-level Independent-marginals MRP
+get_independent_grid_seed <- function(stan_bundle = NULL) {
+  if (!is.null(stan_bundle)) {
+    if (exists("build_newham_joint_seed", mode = "function")) {
+      return(build_newham_joint_seed(hl_data_env = NULL, stan_bundle = stan_bundle))
+    }
+    return(NULL)
+  }
+  if (!exists("indep_seed", envir = .MRP_CACHE)) {
+    if (exists("build_newham_joint_seed", mode = "function")) {
+      .MRP_CACHE$indep_seed <- build_newham_joint_seed(hl_data_env = NULL, stan_bundle = get_stan_bundle())
+    } else {
+      return(NULL)
+    }
+  }
+  .MRP_CACHE$indep_seed
+}
+
 #' Compute combined prevalence of Low Health Literacy OR Low Numeracy (HLN)
-#' Uses the empirical correlation rho measured directly from SfL 2011 (n = 4,652).
 compute_hln_union <- function(p_lit, p_num, rho = NULL) {
   if (is.null(rho)) rho <- get_stan_bundle()$empirical_rho
   p_l <- pmax(0, pmin(1, as.numeric(p_lit)))
@@ -207,57 +223,88 @@ standardize_profile_11 <- function(profile = NULL, stan_bundle = NULL) {
   )
 }
 
-#' Build a 1-row design vector matching the exact columns of SfL 2011 draws_sfl
+#' Build a 1-row design vector matching the exact columns of SfL 2011 or PIAAC 2023 draws
 profile_to_design_vec <- function(sp, col_names) {
   v <- numeric(length(col_names))
   names(v) <- col_names
-  v["(Intercept)"]            <- 1
-  v["sexMale"]                <- sp$p_male
-  v["age>=45"]                <- sp$p_age45
-  v["ethnicityBME"]           <- sp$p_bme
-  v["uk_bornYes"]             <- sp$p_uk_born
-  v["english_langYes"]        <- sp$p_english
-  v["qualification>=level 2"] <- sp$p_qual
-  v["workingstatusYes"]       <- sp$p_working
-  v["job_statusintermediate"] <- sp$w_job[["intermediate"]]
-  v["job_statushigher"]       <- sp$w_job[["higher"]]
-  v["job_statusother"]        <- sp$w_job[["other"]]
-  v["gross_income>=10000"]    <- sp$w_income[["high"]]
-  v["gross_incomeother"]      <- sp$w_income[["other"]]
-  v["own_homeYes"]            <- sp$p_own_home
-  v["imd_score10"]            <- sp$imd_score10
+  set_v <- function(nm, val) {
+    if (nm %in% col_names) v[nm] <<- val
+  }
+  set_v("(Intercept)",            1)
+  set_v("sexMale",                sp$p_male)
+  set_v("age>=45",                sp$p_age45)
+  set_v("ethnicityBME",           sp$p_bme)
+  set_v("uk_bornYes",             sp$p_uk_born)
+  set_v("english_langYes",        sp$p_english)
+  set_v("qualification>=level 2", sp$p_qual)
+  set_v("workingstatusYes",       sp$p_working)
+  set_v("job_statusintermediate", sp$w_job[["intermediate"]])
+  set_v("job_statushigher",       sp$w_job[["higher"]])
+  set_v("job_statusother",        sp$w_job[["other"]])
+  set_v("gross_income>=10000",    sp$w_income[["high"]])
+  set_v("gross_incomeother",      sp$w_income[["other"]])
+  set_v("own_homeYes",            sp$p_own_home)
+  set_v("imd_score10",            sp$imd_score10)
   v
 }
 
-#' Predict prevalence of LOW Health Literacy, Low HLN, Low Numeracy, and Low ICT (%)
-#' directly from 250 Bayesian/Laplace posterior draws fitted to rim-weighted SfL 2011 microdata
-predict_profile_11 <- function(profile = NULL, stan_bundle = NULL) {
+#' Predict prevalence of LOW Health Literacy, HLN, Numeracy, and ICT (%) under Independent Marginals
+#' Uses exact 3,072-cell independence product weights (prod_k p_k) across all Stan MCMC draws
+#' when ipf_engine is loaded (eliminating Jensen's inequality bias on ICT & extreme cells).
+predict_profile_11 <- function(profile = NULL,
+                               stan_bundle = NULL,
+                               survey = c("sfl", "piaac"),
+                               seed_obj = NULL,
+                               point_only = FALSE) {
+  survey <- match.arg(survey)
+
+  # Preferred path: exact 3,072-cell product-weight post-stratification (zero Jensen bias)
+  if (exists("predict_profile_ipf", mode = "function")) {
+    s_obj <- if (!is.null(seed_obj)) seed_obj else get_independent_grid_seed(stan_bundle = stan_bundle)
+    if (!is.null(s_obj)) {
+      return(predict_profile_ipf(
+        profile    = profile,
+        seed_obj   = s_obj,
+        point_only = point_only,
+        survey     = survey,
+        corr_mode  = "independent"
+      ))
+    }
+  }
+
+  # Fallback when mrp_engine.R is sourced standalone without ipf_engine.R
   sb <- if (is.null(stan_bundle)) get_stan_bundle() else stan_bundle
   sp <- standardize_profile_11(profile, stan_bundle = sb)
+  draws_list <- if (identical(survey, "piaac")) sb$draws_piaac else sb$draws_sfl
 
   eval_draws <- function(metric) {
-    D <- sb$draws_sfl[[metric]]
+    D <- draws_list[[metric]]
     x <- profile_to_design_vec(sp, colnames(D))
     inv_logit(as.numeric(D %*% x))
   }
 
   p_lit <- eval_draws("Health Literacy")
   p_num <- eval_draws("Numeracy")
-  p_ict <- eval_draws("ICT Literacy")
-  p_hln <- if ("HLN Combined" %in% names(sb$draws_sfl)) {
+  p_ict <- if ("ICT Literacy" %in% names(draws_list)) eval_draws("ICT Literacy") else NULL
+  rho_u <- if (identical(survey, "piaac")) (sb$empirical_rho_piaac %||% sb$empirical_rho) else sb$empirical_rho
+  p_hln <- if ("HLN Combined" %in% names(draws_list)) {
     pmax(pmax(p_lit, p_num), eval_draws("HLN Combined"))
   } else {
-    compute_hln_union(p_lit, p_num, rho = sb$empirical_rho)
+    compute_hln_union(p_lit, p_num, rho = rho_u)
   }
 
-  q95 <- function(v) round(unname(quantile(v, c(0.025, 0.975))) * 100, 1)
+  q95 <- function(v) {
+    if (is.null(v)) return(c(NA_real_, NA_real_))
+    round(unname(quantile(v, c(0.025, 0.975))) * 100, 1)
+  }
 
   list(
     health_literacy = round(mean(p_lit) * 100, 1),
     hln_combined    = round(mean(p_hln) * 100, 1),
-    ict_literacy    = round(mean(p_ict) * 100, 1),
-    it_literacy     = round(mean(p_ict) * 100, 1),
+    ict_literacy    = if (is.null(p_ict)) NA_real_ else round(mean(p_ict) * 100, 1),
+    it_literacy     = if (is.null(p_ict)) NA_real_ else round(mean(p_ict) * 100, 1),
     numeracy        = round(mean(p_num) * 100, 1),
+    survey          = survey,
     cri = list(
       health_literacy = q95(p_lit),
       hln_combined    = q95(p_hln),
@@ -274,12 +321,41 @@ predict_profile_11 <- function(profile = NULL, stan_bundle = NULL) {
   )
 }
 
-#' Compute Bayesian posterior Average Marginal Effects across all 11 covariates
-#' directly from 250 SfL 2011 posterior draws (zero hardcoded slopes or se_scale!)
-compute_ame_11 <- function(profile = NULL, metric = "Health Literacy", stan_bundle = NULL) {
+#' Compute Bayesian Stan posterior causal effects (AME, PIE/PAR, or ATT) under Independent Marginals
+compute_ame_11 <- function(profile = NULL,
+                           metric = "Health Literacy",
+                           stan_bundle = NULL,
+                           survey = c("sfl", "piaac"),
+                           seed_obj = NULL,
+                           stratum_var = NULL,
+                           estimand = c("ame", "pie", "att"),
+                           modifiable_only = FALSE) {
+  survey   <- match.arg(survey)
+  estimand <- match.arg(estimand)
+
+  if (exists("compute_ame_ipf", mode = "function")) {
+    s_obj <- if (!is.null(seed_obj)) seed_obj else get_independent_grid_seed(stan_bundle = stan_bundle)
+    if (!is.null(s_obj)) {
+      return(compute_ame_ipf(
+        profile         = profile,
+        metric          = metric,
+        seed_obj        = s_obj,
+        survey          = survey,
+        corr_mode       = "independent",
+        stratum_var     = stratum_var,
+        estimand        = estimand,
+        modifiable_only = modifiable_only
+      ))
+    }
+  }
+
+  # Fallback when mrp_engine.R is sourced standalone without ipf_engine.R
   sb  <- if (is.null(stan_bundle)) get_stan_bundle() else stan_bundle
   key <- resolve_metric_key(metric)
-  D   <- sb$draws_sfl[[key]]
+  if (identical(survey, "piaac") && identical(key, "ICT Literacy")) key <- "Health Literacy"
+
+  draws_list <- if (identical(survey, "piaac")) sb$draws_piaac else sb$draws_sfl
+  D   <- draws_list[[key]]
   cn  <- colnames(D)
   sp  <- standardize_profile_11(profile, stan_bundle = sb)
   x0  <- profile_to_design_vec(sp, cn)
@@ -291,38 +367,54 @@ compute_ame_11 <- function(profile = NULL, metric = "Health Literacy", stan_bund
     inv_logit(as.numeric(D %*% x1)) - inv_logit(as.numeric(D %*% x2))
   }
 
-  s_least <- dep_decile_to_imd_score10(10, sb)
-  s_most  <- dep_decile_to_imd_score10(1,  sb)
-
-  spec <- list(
-    list(var = "Sex: Male vs Female",                      cat = "Demographics",
-         d = contrast_draws(list(sexMale = 1), list(sexMale = 0))),
-    list(var = "Age: 45+ vs 16-44",                        cat = "Demographics",
-         d = contrast_draws(list(`age>=45` = 1), list(`age>=45` = 0))),
-    list(var = "Ethnicity: White vs BME",                  cat = "Demographics",
-         d = contrast_draws(list(ethnicityBME = 0), list(ethnicityBME = 1))),
-    list(var = "UK Born: Yes vs No",                       cat = "Language & Background",
-         d = contrast_draws(list(uk_bornYes = 1), list(uk_bornYes = 0))),
-    list(var = "English First Language: Yes vs No",        cat = "Language & Background",
-         d = contrast_draws(list(english_langYes = 1), list(english_langYes = 0))),
-    list(var = "Qualification: >=Level 2 vs <=Level 1",    cat = "Education & Work",
-         d = contrast_draws(list(`qualification>=level 2` = 1), list(`qualification>=level 2` = 0))),
-    list(var = "Working Status: Working vs Not Working",   cat = "Education & Work",
-         d = contrast_draws(list(workingstatusYes = 1), list(workingstatusYes = 0))),
-    list(var = "Occupation: Lower vs Higher Grade",        cat = "Education & Work",
-         d = contrast_draws(list(job_statusintermediate = 0, job_statushigher = 0, job_statusother = 0),
-                            list(job_statusintermediate = 0, job_statushigher = 1, job_statusother = 0))),
-    list(var = "Occupation: Intermediate vs Higher",       cat = "Education & Work",
-         d = contrast_draws(list(job_statusintermediate = 1, job_statushigher = 0, job_statusother = 0),
-                            list(job_statusintermediate = 0, job_statushigher = 1, job_statusother = 0))),
-    list(var = "Gross Income: >=£10k vs <£10k",            cat = "Income, Housing & IMD",
-         d = contrast_draws(list(`gross_income>=10000` = 1, gross_incomeother = 0),
-                            list(`gross_income>=10000` = 0, gross_incomeother = 0))),
-    list(var = "Home Ownership: Owner vs Non-Owner",       cat = "Income, Housing & IMD",
-         d = contrast_draws(list(own_homeYes = 1), list(own_homeYes = 0))),
-    list(var = "IMD Decile: Least (D10) vs Most (D1)",     cat = "Income, Housing & IMD",
-         d = contrast_draws(list(imd_score10 = s_least), list(imd_score10 = s_most)))
-  )
+  if (identical(survey, "piaac")) {
+    spec <- list(
+      list(var = "Sex: Male vs Female",                    cat = "Demographics",
+           d = contrast_draws(list(sexMale = 1), list(sexMale = 0))),
+      list(var = "Age: 45+ vs 16-44",                      cat = "Demographics",
+           d = contrast_draws(list(`age>=45` = 1), list(`age>=45` = 0))),
+      list(var = "UK Born: Yes vs No",                     cat = "Language & Background",
+           d = contrast_draws(list(uk_bornYes = 1), list(uk_bornYes = 0))),
+      list(var = "English First Language: Yes vs No",      cat = "Language & Background",
+           d = contrast_draws(list(english_langYes = 1), list(english_langYes = 0))),
+      list(var = "Qualification: >=Level 2 vs <=Level 1",  cat = "Education & Work",
+           d = contrast_draws(list(`qualification>=level 2` = 1), list(`qualification>=level 2` = 0))),
+      list(var = "Working Status: Working vs Not Working", cat = "Education & Work",
+           d = contrast_draws(list(workingstatusYes = 1), list(workingstatusYes = 0)))
+    )
+  } else {
+    s_least <- dep_decile_to_imd_score10(10, sb)
+    s_most  <- dep_decile_to_imd_score10(1,  sb)
+    spec <- list(
+      list(var = "Sex: Male vs Female",                      cat = "Demographics",
+           d = contrast_draws(list(sexMale = 1), list(sexMale = 0))),
+      list(var = "Age: 45+ vs 16-44",                        cat = "Demographics",
+           d = contrast_draws(list(`age>=45` = 1), list(`age>=45` = 0))),
+      list(var = "Ethnicity: White vs BME",                  cat = "Demographics",
+           d = contrast_draws(list(ethnicityBME = 0), list(ethnicityBME = 1))),
+      list(var = "UK Born: Yes vs No",                       cat = "Language & Background",
+           d = contrast_draws(list(uk_bornYes = 1), list(uk_bornYes = 0))),
+      list(var = "English First Language: Yes vs No",        cat = "Language & Background",
+           d = contrast_draws(list(english_langYes = 1), list(english_langYes = 0))),
+      list(var = "Qualification: >=Level 2 vs <=Level 1",    cat = "Education & Work",
+           d = contrast_draws(list(`qualification>=level 2` = 1), list(`qualification>=level 2` = 0))),
+      list(var = "Working Status: Working vs Not Working",   cat = "Education & Work",
+           d = contrast_draws(list(workingstatusYes = 1), list(workingstatusYes = 0))),
+      list(var = "Occupation: Lower vs Higher Grade",        cat = "Education & Work",
+           d = contrast_draws(list(job_statusintermediate = 0, job_statushigher = 0, job_statusother = 0),
+                              list(job_statusintermediate = 0, job_statushigher = 1, job_statusother = 0))),
+      list(var = "Occupation: Intermediate vs Higher",       cat = "Education & Work",
+           d = contrast_draws(list(job_statusintermediate = 1, job_statushigher = 0, job_statusother = 0),
+                              list(job_statusintermediate = 0, job_statushigher = 1, job_statusother = 0))),
+      list(var = "Gross Income: >=£10k vs <£10k",            cat = "Income, Housing & IMD",
+           d = contrast_draws(list(`gross_income>=10000` = 1, gross_incomeother = 0),
+                              list(`gross_income>=10000` = 0, gross_incomeother = 0))),
+      list(var = "Home Ownership: Owner vs Non-Owner",       cat = "Income, Housing & IMD",
+           d = contrast_draws(list(own_homeYes = 1), list(own_homeYes = 0))),
+      list(var = "IMD Decile: Least (D10) vs Most (D1)",     cat = "Income, Housing & IMD",
+           d = contrast_draws(list(imd_score10 = s_least), list(imd_score10 = s_most)))
+    )
+  }
 
   ate_mat <- do.call(cbind, lapply(spec, `[[`, "d"))
   colnames(ate_mat) <- vapply(spec, `[[`, character(1), "var")
@@ -334,6 +426,7 @@ compute_ame_11 <- function(profile = NULL, metric = "Health Literacy", stan_bund
     Upper    = round(apply(ate_mat, 2, quantile, probs = 0.975), 3),
     Category = vapply(spec, `[[`, character(1), "cat"),
     Metric   = key,
+    Survey   = survey,
     stringsAsFactors = FALSE
   )
   rownames(out) <- NULL
@@ -357,6 +450,7 @@ predict_custom_profile <- function(age_pct = c(15, 40, 30, 15),
   prof$pct_qual_high  <- round((edu_w[2] + edu_w[3]) * 100, 1)
   prof$pct_white      <- round(eth_w[1] * 100, 1)
   prof$dep_decile     <- dep_decile
+  prof$imd_score      <- NULL
   predict_profile_11(prof)
 }
 
@@ -377,108 +471,137 @@ compute_on_the_fly_ame <- function(age_pct = c(15, 40, 30, 15),
   prof$pct_qual_high  <- round((edu_w[2] + edu_w[3]) * 100, 1)
   prof$pct_white      <- round(eth_w[1] * 100, 1)
   prof$dep_decile     <- dep_decile
+  prof$imd_score      <- NULL
   compute_ame_11(profile = prof, metric = metric)
 }
 
 #' True Counterfactual Covariate-Shift Policy Simulator (Zero Magic Multipliers!)
-#'
-#' Applies a transparent demographic/policy shift directly to `profile`'s real 11 covariates
-#' and re-evaluates the exact Bayesian Stan MRP model (IPF cell-level or independent) across
-#' all 250 posterior draws to obtain exact posterior mean ATE, treated ITE, and 95% CrIs.
-#'
-#' @param profile 11-covariate profile list (e.g. from extract_la_profile() or Custom Profile)
-#' @param intervention_type Counterfactual policy lever:
-#'   "qual_uplift", "esol_english", "job_progression", "housing_deprivation", or "combined_package"
-#' @param reach_pct Percentage of eligible subgroup transitioned by the policy (5 to 100%)
-#' @param seed_obj Optional IPF seed object (if provided, evaluates cell-level IPF MRP)
-#' @param stan_bundle Optional Stan posterior bundle
-#' @return Structured list with baseline, post_intervention, ate (negative = improvement),
-#'         cri, eligible_share_pct, treated_share_pct, ite_hl, and counterfactual profile
+#' Supports both SfL 2011 (all 5 levers, 4 outcomes) and OECD PIAAC 2023 (Qual, ESOL, Combined; 3 outcomes).
 simulate_counterfactual_intervention <- function(profile,
                                                  intervention_type = "qual_uplift",
                                                  reach_pct = 25,
                                                  seed_obj = NULL,
-                                                 stan_bundle = NULL) {
-  sb <- if (is.null(stan_bundle)) get_stan_bundle() else stan_bundle
-  sp <- standardize_profile_11(profile)
-  r  <- pmax(0, pmin(1, as.numeric(reach_pct) / 100))
+                                                 stan_bundle = NULL,
+                                                 survey = c("sfl", "piaac"),
+                                                 corr_mode = c("ipf", "independent")) {
+  survey    <- match.arg(survey)
+  corr_mode <- match.arg(corr_mode)
+  sb        <- if (is.null(stan_bundle)) get_stan_bundle() else stan_bundle
+  sp        <- standardize_profile_11(profile, stan_bundle = sb)
+  r         <- pmax(0, pmin(1, as.numeric(reach_pct) / 100))
 
-  cf_prof <- profile
+  cf_prof       <- profile
   eligible_frac <- 0
+  treated_frac  <- 0
   policy_desc   <- ""
+  policy_note   <- NULL
 
   if (identical(intervention_type, "qual_uplift")) {
-    # Shift r of residents currently at <=Level 1 up to >=Level 2
     eligible_frac         <- 1 - sp$p_qual
-    cf_prof$pct_qual_high <- round((sp$p_qual + r * eligible_frac) * 100, 2)
+    treated_frac          <- eligible_frac * r
+    cf_prof$pct_qual_high <- round((sp$p_qual + treated_frac) * 100, 2)
     policy_desc           <- sprintf("Move %.0f%% of <=Level 1 residents (%.1f%% of area) to >=Level 2", reach_pct, eligible_frac * 100)
   } else if (identical(intervention_type, "esol_english")) {
-    # Shift r of non-English-first-language residents to English fluency
     eligible_frac            <- 1 - sp$p_english
-    cf_prof$pct_english_lang <- round((sp$p_english + r * eligible_frac) * 100, 2)
+    treated_frac             <- eligible_frac * r
+    cf_prof$pct_english_lang <- round((sp$p_english + treated_frac) * 100, 2)
     policy_desc              <- sprintf("Support %.0f%% of non-English-first-language residents (%.1f%% of area)", reach_pct, eligible_frac * 100)
+    if (identical(survey, "sfl")) {
+      policy_note <- "Note: In SfL 2011, English-first-language strongly reduces Low Literacy (L2), while its conditional slope on Numeracy (L1) after controlling for qualification and occupation is small/slightly positive."
+    }
   } else if (identical(intervention_type, "job_progression")) {
-    # Shift r of lower-grade occupations into intermediate/higher grades (50/50 split)
-    eligible_frac <- sp$w_job[["lower"]]
-    shift_amt     <- r * eligible_frac
-    new_job       <- sp$w_job
-    new_job["lower"]        <- max(0, new_job["lower"] - shift_amt)
-    new_job["intermediate"] <- new_job["intermediate"] + 0.5 * shift_amt
-    new_job["higher"]       <- new_job["higher"]       + 0.5 * shift_amt
-    cf_prof$job_pct         <- round(new_job * 100, 2)
-    policy_desc             <- sprintf("Progress %.0f%% of lower-grade workers (%.1f%% of area) to intermediate/higher", reach_pct, eligible_frac * 100)
+    if (identical(survey, "piaac")) {
+      policy_desc <- "Occupational grade is not observed in OECD PIAAC 2023 (switch to SfL 2011 to simulate job progression)."
+      policy_note <- "PIAAC 2023 directly models 6 covariates (sex, age, UK born, English language, qualification, working status)."
+    } else {
+      eligible_frac <- sp$w_job[["lower"]]
+      treated_frac  <- r * eligible_frac
+      new_job       <- sp$w_job
+      new_job["lower"]        <- max(0, new_job["lower"] - treated_frac)
+      new_job["intermediate"] <- new_job["intermediate"] + 0.5 * treated_frac
+      new_job["higher"]       <- new_job["higher"]       + 0.5 * treated_frac
+      cf_prof$job_pct         <- round(new_job * 100, 2)
+      policy_desc             <- sprintf("Progress %.0f%% of lower-grade workers (%.1f%% of area) to intermediate/higher", reach_pct, eligible_frac * 100)
+    }
   } else if (identical(intervention_type, "housing_deprivation")) {
-    # Shift r of non-homeowners to owner-occupied + reduce IMD score proportionally toward least-deprived England decile
-    eligible_frac        <- 1 - sp$p_own_home
-    cf_prof$pct_own_home <- round((sp$p_own_home + r * eligible_frac) * 100, 2)
-    cf_prof$dep_decile   <- round(pmin(10, sp$dep_decile + r * (10 - sp$dep_decile)))
-    s_min                <- dep_decile_to_imd_score10(10, sb) * 10
-    cur_score            <- sp$imd_score10 * 10
-    cf_prof$imd_score    <- round(pmax(s_min, cur_score - r * pmax(0, cur_score - s_min)), 1)
-    policy_desc          <- sprintf("Improve tenure/IMD by %.0f%% of gap (IMD score %.1f -> %.1f)", reach_pct, cur_score, cf_prof$imd_score)
+    if (identical(survey, "piaac")) {
+      policy_desc <- "Housing tenure & IMD are not observed in OECD PIAAC 2023 (switch to SfL 2011 to simulate housing/IMD shifts)."
+      policy_note <- "PIAAC 2023 directly models 6 covariates (sex, age, UK born, English language, qualification, working status)."
+    } else {
+      eligible_frac        <- 1 - sp$p_own_home
+      treated_frac         <- eligible_frac * r
+      cf_prof$pct_own_home <- round((sp$p_own_home + treated_frac) * 100, 2)
+      cf_prof$dep_decile   <- round(pmin(10, sp$dep_decile + r * (10 - sp$dep_decile)))
+      s_min                <- dep_decile_to_imd_score10(10, sb) * 10
+      cur_score            <- sp$imd_score10 * 10
+      cf_prof$imd_score    <- round(pmax(s_min, cur_score - r * pmax(0, cur_score - s_min)), 1)
+      policy_desc          <- sprintf("Improve tenure/IMD by %.0f%% of gap (IMD score %.1f -> %.1f)", reach_pct, cur_score, cf_prof$imd_score)
+    }
   } else {
-    # Combined multi-component package: apply half of reach_pct across Qual, ESOL, and Job Progression
     r_half <- 0.5 * r
-    e_q <- 1 - sp$p_qual
-    e_e <- 1 - sp$p_english
-    e_j <- sp$w_job[["lower"]]
+    e_q    <- 1 - sp$p_qual
+    e_e    <- 1 - sp$p_english
+    e_j    <- if (identical(survey, "piaac")) 0 else sp$w_job[["lower"]]
     eligible_frac <- pmin(1, max(e_q, e_e, e_j))
+    treated_frac  <- pmin(1, r_half * (e_q + e_e + e_j))
 
     cf_prof$pct_qual_high    <- round((sp$p_qual    + r_half * e_q) * 100, 2)
     cf_prof$pct_english_lang <- round((sp$p_english + r_half * e_e) * 100, 2)
-    new_job <- sp$w_job
-    new_job["lower"]        <- max(0, new_job["lower"] - r_half * e_j)
-    new_job["intermediate"] <- new_job["intermediate"] + 0.5 * r_half * e_j
-    new_job["higher"]       <- new_job["higher"]       + 0.5 * r_half * e_j
-    cf_prof$job_pct         <- round(new_job * 100, 2)
-    policy_desc             <- sprintf("Combined Qual + ESOL + Skills package (%.0f%% reach per lever)", r_half * 100)
+    if (identical(survey, "sfl")) {
+      new_job <- sp$w_job
+      new_job["lower"]        <- max(0, new_job["lower"] - r_half * e_j)
+      new_job["intermediate"] <- new_job["intermediate"] + 0.5 * r_half * e_j
+      new_job["higher"]       <- new_job["higher"]       + 0.5 * r_half * e_j
+      cf_prof$job_pct         <- round(new_job * 100, 2)
+      policy_desc <- sprintf("Combined Qual + ESOL + Skills package (%.0f%% reach per lever)", r_half * 100)
+    } else {
+      policy_desc <- sprintf("Combined Qual + ESOL package under PIAAC 2023 (%.0f%% reach per lever)", r_half * 100)
+    }
   }
 
   eval_fn <- function(prof) {
     if (!is.null(seed_obj) && exists("predict_profile_ipf", mode = "function")) {
-      predict_profile_ipf(prof, seed_obj)
+      predict_profile_ipf(prof, seed_obj, survey = survey, corr_mode = corr_mode)
     } else {
-      predict_profile_11(prof, stan_bundle = sb)
+      predict_profile_11(prof, stan_bundle = sb, survey = survey)
     }
   }
 
   base_res <- eval_fn(profile)
   post_res <- eval_fn(cf_prof)
 
-  # Exact Bayesian posterior draw-by-draw ATE = post - baseline (negative = reduction in % low = improvement)
   d_hl  <- (post_res$draws$health_literacy - base_res$draws$health_literacy) * 100
   d_hln <- (post_res$draws$hln_combined    - base_res$draws$hln_combined)    * 100
   d_num <- (post_res$draws$numeracy        - base_res$draws$numeracy)        * 100
-  d_ict <- (post_res$draws$ict_literacy    - base_res$draws$ict_literacy)    * 100
+  has_ict <- !is.null(base_res$draws$ict_literacy) && !is.null(post_res$draws$ict_literacy)
+  d_ict <- if (has_ict) (post_res$draws$ict_literacy - base_res$draws$ict_literacy) * 100 else NULL
 
-  treated_frac <- max(1e-6, eligible_frac * r)
-  ite_hl_pp    <- if (eligible_frac * r > 1e-4) round(mean(d_hl) / treated_frac, 1) else 0
-  ite_num_pp   <- if (eligible_frac * r > 1e-4) round(mean(d_num) / treated_frac, 1) else 0
-  ite_ict_pp   <- if (eligible_frac * r > 1e-4) round(mean(d_ict) / treated_frac, 1) else 0
+  denom_t     <- max(1e-6, treated_frac)
+  att_fn      <- function(d_vec) if (!is.null(d_vec) && treated_frac > 1e-4) round(mean(d_vec) / denom_t, 1) else if (is.null(d_vec)) NA_real_ else 0
+  q95         <- function(v) if (is.null(v)) c(NA_real_, NA_real_) else round(unname(quantile(v, c(0.025, 0.975))), 1)
 
-  q95 <- function(v) round(unname(quantile(v, c(0.025, 0.975))), 1)
+  dom_df <- data.frame(
+    Domain       = c("Low HLN (Combined)", "Low Literacy (L2)", "Low Numeracy (L1)"),
+    Reduction_PP = c(round(-mean(d_hln), 1), round(-mean(d_hl), 1), round(-mean(d_num), 1)),
+    Lower_PP     = c(round(-quantile(d_hln, 0.975), 1), round(-quantile(d_hl, 0.975), 1), round(-quantile(d_num, 0.975), 1)),
+    Upper_PP     = c(round(-quantile(d_hln, 0.025), 1), round(-quantile(d_hl, 0.025), 1), round(-quantile(d_num, 0.025), 1)),
+    stringsAsFactors = FALSE
+  )
+  if (has_ict) {
+    dom_df <- bind_rows(
+      dom_df,
+      data.frame(
+        Domain       = "Low ICT (EL3)",
+        Reduction_PP = round(-mean(d_ict), 1),
+        Lower_PP     = round(-quantile(d_ict, 0.975), 1),
+        Upper_PP     = round(-quantile(d_ict, 0.025), 1),
+        stringsAsFactors = FALSE
+      )
+    )
+  }
 
   list(
+    survey = survey,
     baseline = list(
       health_literacy = base_res$health_literacy,
       hln_combined    = base_res$hln_combined,
@@ -491,12 +614,11 @@ simulate_counterfactual_intervention <- function(profile,
       numeracy        = post_res$numeracy,
       ict_literacy    = post_res$ict_literacy
     ),
-    # Signed population ATE in percentage points (negative = reduction in low literacy = improvement)
     ate = list(
       health_literacy = round(mean(d_hl),  1),
       hln_combined    = round(mean(d_hln), 1),
       numeracy        = round(mean(d_num), 1),
-      ict_literacy    = round(mean(d_ict), 1)
+      ict_literacy    = if (has_ict) round(mean(d_ict), 1) else NA_real_
     ),
     ate_cri = list(
       health_literacy = q95(d_hl),
@@ -504,25 +626,18 @@ simulate_counterfactual_intervention <- function(profile,
       numeracy        = q95(d_num),
       ict_literacy    = q95(d_ict)
     ),
-    # Implied Average Treatment Effect on the Treated (ATT / ITE) among reached individuals
     att = list(
-      health_literacy = ite_hl_pp,
-      numeracy        = ite_num_pp,
-      ict_literacy    = ite_ict_pp
+      hln_combined    = att_fn(d_hln),
+      health_literacy = att_fn(d_hl),
+      numeracy        = att_fn(d_num),
+      ict_literacy    = att_fn(d_ict)
     ),
-    domain_reductions = data.frame(
-      Domain       = c("Low HLN (Combined)", "Low Literacy (L2)", "Low Numeracy (L1)", "Low ICT (EL3)"),
-      Reduction_PP = c(round(-mean(d_hln), 1), round(-mean(d_hl), 1), round(-mean(d_num), 1), round(-mean(d_ict), 1)),
-      Lower_PP     = c(round(-quantile(d_hln, 0.975), 1), round(-quantile(d_hl, 0.975), 1),
-                       round(-quantile(d_num, 0.975), 1), round(-quantile(d_ict, 0.975), 1)),
-      Upper_PP     = c(round(-quantile(d_hln, 0.025), 1), round(-quantile(d_hl, 0.025), 1),
-                       round(-quantile(d_num, 0.025), 1), round(-quantile(d_ict, 0.025), 1)),
-      stringsAsFactors = FALSE
-    ),
+    domain_reductions = dom_df,
     meta = list(
       policy_desc        = policy_desc,
+      policy_note        = policy_note,
       eligible_share_pct = round(eligible_frac * 100, 1),
-      treated_share_pct  = round(eligible_frac * r * 100, 1),
+      treated_share_pct  = round(treated_frac * 100, 1),
       reach_pct          = reach_pct,
       counterfactual     = cf_prof
     )
@@ -534,7 +649,6 @@ simulate_counterfactual_intervention <- function(profile,
 # ==============================================================================
 
 #' Compute exact Rankogram P(rank <= r) and SUCRA (%) directly from real Stan MCMC draws
-#' (falls back to normal draws only if `ate_draws` matrix attribute is absent)
 compute_rankogram_and_sucra <- function(df_ame,
                                         max_rank = 4L,
                                         min_cum_prob = 0.20,
@@ -545,7 +659,6 @@ compute_rankogram_and_sucra <- function(df_ame,
 
   ate_draws <- attr(df_ame, "ate_draws")
   if (!is.null(ate_draws) && is.matrix(ate_draws) && ncol(ate_draws) == n_terms) {
-    # Exact Bayesian MCMC ranking directly across real Stan posterior draws
     sim_mat <- abs(ate_draws)
   } else {
     se <- pmax((df_ame$Upper - df_ame$Lower) / (2 * 1.96), 1e-4)
@@ -555,7 +668,6 @@ compute_rankogram_and_sucra <- function(df_ame,
 
   rank_mat <- t(apply(sim_mat, 1, function(r) rank(-r, ties.method = "average")))
 
-  # Full N x N cumulative probability matrix P(rank_i <= r)
   cum_mat   <- unname(sapply(seq_len(n_terms), function(r) unname(colMeans(rank_mat <= r))))
   sum_p     <- unname(rowSums(cum_mat[, seq_len(n_terms - 1L), drop = FALSE]))
   sucra_out <- unname(round(100 * sum_p / (n_terms - 1L), 1))
@@ -568,7 +680,11 @@ compute_rankogram_and_sucra <- function(df_ame,
     SUCRA_pct = sucra_out,
     E_rank    = erank_out,
     stringsAsFactors = FALSE
-  ) |>
+  )
+  if ("Eligible_Share_Pct" %in% names(df_ame)) {
+    summary_df$Eligible_Share_Pct <- round(as.numeric(df_ame$Eligible_Share_Pct), 1)
+  }
+  summary_df <- summary_df |>
     arrange(desc(SUCRA_pct), E_rank)
   rownames(summary_df) <- NULL
 
